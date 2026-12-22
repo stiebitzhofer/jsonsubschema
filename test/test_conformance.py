@@ -11,8 +11,10 @@ import jsonschema
 
 from jsonsubschema import explainSubschema, isEquivalent, isSubschema
 from jsonsubschema.api import prepare_operand
+from jsonsubschema.exceptions import _UnsupportedCase
 
-COFFEE = Path(__file__).parent.parent / "conformance" / "coffee"
+CONFORMANCE = Path(__file__).parent.parent / "conformance"
+COFFEE = CONFORMANCE / "coffee"
 
 
 def load(*path):
@@ -82,3 +84,17 @@ class TestCoffee(unittest.TestCase):
                 with self.subTest(lhs=lhs, rhs=rhs):
                     self.assertFalse(prepared[lhs].isSubtype(prepared[rhs]),
                                      counterexamples)
+
+
+class TestPairs(unittest.TestCase):
+
+    def test_pairs(self):
+        pairs = json.loads(
+            (CONFORMANCE / "pairs.json").read_text(encoding="utf-8"))
+        for i in pairs:
+            with self.subTest(lhs=i["lhs"], rhs=i["rhs"]):
+                try:
+                    result = isSubschema(i["lhs"], i["rhs"])
+                except _UnsupportedCase:
+                    result = "unsupported"
+                self.assertEqual(result, i["isSubschema"])

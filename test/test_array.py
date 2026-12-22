@@ -202,6 +202,15 @@ class TestArrayItems(unittest.TestCase):
                    {"type": "array", "items": [{}, {"type": "null"}]}, True)
         self.check({"type": "array", "maxItems": 1},
                    {"type": "array", "uniqueItems": True}, True)
+        # So it does not prevent the negation either.
+        self.check({"type": "array", "minItems": 2},
+                   {"not": {"type": "array", "maxItems": 1,
+                            "uniqueItems": True}}, True)
+        self.check({"oneOf": [
+            {"type": "array", "maxItems": 0},
+            {"type": "array", "items": [{"type": "null"}],
+             "additionalItems": False, "uniqueItems": True}]},
+            {"type": "array", "items": {"type": "null"}}, True)
 
     def test_not_length(self):
         s = {"not": {"type": "array", "minItems": 2, "maxItems": 4}}

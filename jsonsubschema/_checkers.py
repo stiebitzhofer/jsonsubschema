@@ -813,6 +813,8 @@ class JSONTypeArray(JSONschema):
             if is_bot(self.item_at(i)):
                 self.maxItems = min(self.maxItems, i)
                 break
+        # A single item is always unique.
+        self.uniqueItems = self.uniqueItems and self.maxItems > 1
         self.interval = I.closed(self.minItems, self.maxItems)
 
     def item_at(self, i):
@@ -887,6 +889,7 @@ class JSONTypeArray(JSONschema):
             return self
         count = len(self.first_items)
         ret = {k: v for k, v in self.items() if k != "additionalItems"}
+        ret["uniqueItems"] = self.uniqueItems
         ret["items"] = [self.item_at(i).relax(s.item_at(i))
                         for i in range(count)]
         others = [*s.first_items[count:], s.other_items]
@@ -1184,7 +1187,8 @@ class JSONTypeObject(JSONschema):
             raise UnsupportedNegatedObject(schema=s)
 
         negated = get_default_types_except("object")
-        if s.get("minProperties", 0) > 0:
+        # Otherwise, a required property is missing.
+        if s.get("minProperties", 0) > len(s.required):
             negated.append(
                 JSONTypeObject({"maxProperties": s["minProperties"] - 1}))
         if "maxProperties" in s:
