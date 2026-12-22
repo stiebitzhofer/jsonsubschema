@@ -194,12 +194,53 @@ class TestExplain(unittest.TestCase):
                    ("/b", "", "/dependentRequired/a", "dependentRequired"))
 
     def test_partly_unsupported(self):
-        unsupported = {"$schema": DRAFT_2019, "propertyNames": {"maxLength": 3}}
+        unsupported = {
+            "$schema": DRAFT_2019, "propertyNames": {"format": "date"}}
         with self.assertRaises(UnsupportedKeyword):
             explainSubschema({"type": "object"}, unsupported)
         # Another keyword is certainly not satisfied.
         self.check({"type": "object"}, {**unsupported, "required": ["a"]},
                    ("/a", "", "/required", "required"))
+
+    def test_property_names(self):
+        s = {"type": "object", "propertyNames": {"maxLength": 3}}
+        self.check({"type": "object", "properties": {"size": {}, "id": {}}}, s,
+                   ("/size", "/properties/size", "/propertyNames",
+                    "propertyNames"),
+                   ("", "", "/propertyNames", "propertyNames"))
+
+    def test_unevaluated_properties(self):
+        s = {"$schema": DRAFT_2019, "$ref": "#/$defs/base",
+             "properties": {"b": {}}, "unevaluatedProperties": False,
+             "$defs": {"base": {"type": "object", "properties": {"a": {}}}}}
+        reasons = self.check(
+            {"type": "object", "additionalProperties": False,
+             "properties": {"a": {}, "b": {}, "c": {}}}, s,
+            ("/c", "/properties/c", "/unevaluatedProperties",
+             "unevaluatedProperties"))
+        self.assertEqual(
+            reasons[0]["message"], 'The field "c" is not allowed.')
+
+    def test_unevaluated_items(self):
+        s = {"$schema": DRAFT_2019, "type": "array",
+             "allOf": [{"items": [{}]}], "unevaluatedItems": False}
+        reasons = self.check({"type": "array"}, s, (
+            "", "", "/unevaluatedItems", "unevaluatedItems"))
+        self.assertEqual(
+            reasons[0]["message"], "Other items must not be allowed.")
+
+    def test_contains(self):
+        s = {"$schema": DRAFT_2019, "contains": {"type": "integer"},
+             "minContains": 2, "maxContains": 3}
+        reasons = self.check(
+            {"type": "array"}, s, ("", "", "/minContains", "minContains"),
+            ("", "", "/maxContains", "maxContains"))
+        self.assertEqual(reasons[0]["message"], "At least 2 of the items must "
+                         'comply with {"type": "integer"}.')
+        self.check({"type": "array", "maxItems": 3}, s,
+                   ("", "", "/minContains", "minContains"))
+        self.check({"type": "array"}, {"contains": {"type": "integer"}},
+                   ("", "", "/contains", "contains"))
 
     def test_long_pattern(self):
         label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"

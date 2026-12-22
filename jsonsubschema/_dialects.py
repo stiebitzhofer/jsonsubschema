@@ -7,6 +7,7 @@ constructs, except for const, which is supported natively. Keywords that cannot
 be rewritten are rejected, as ignoring them would lead to wrong results.
 '''
 
+import json
 import re
 
 import jsonref
@@ -23,17 +24,24 @@ _VALIDATORS = {
     DRAFT_2019: jsonschema.Draft201909Validator,
 }
 
-# The drafts that introduced keywords we do not support.
-_UNSUPPORTED = {
+# The drafts that introduced the keywords which we take over as they are.
+_INTRODUCED = {
     "contains": DRAFT_6,
     "propertyNames": DRAFT_6,
-    "unevaluatedItems": DRAFT_2019,
-    "unevaluatedProperties": DRAFT_2019,
-    "$recursiveRef": DRAFT_2019,
+    "minContains": DRAFT_2019,
+    "maxContains": DRAFT_2019,
 }
+# Give up on unevaluated properties or items if there are more combinations of
+# subschemas that may apply.
+MAX_COMBINATIONS = 64
 # Keywords of later drafts. They are unknown to the supported ones, but if there
 # is no declared draft, they are probably used on purpose.
 _LATER = {"prefixItems", "$dynamicRef"}
+
+# Keeps the target of a reference in the schema with its siblings, as these may
+# refer to what the target evaluates. It is not a string, so it cannot be in
+# conflict with other keywords.
+TARGET = object()
 
 _TOP = {}
 _BOT = {"not": {}}
@@ -69,10 +77,18 @@ def load(schema):
     *others, reference = schema["allOf"]
     if not rewriter.respects_siblings:
         return rewriter, [reference]
-    siblings = {**schema, "allOf": others}
+    siblings = {**schema, "allOf": others, TARGET: reference}
     if not others:
         del siblings["allOf"]
     return rewriter, [siblings, reference]
+
+
+def get_siblings(reference):
+    ''' The keywords next to a reference. '''
+    ret = {k: v for k, v in reference.__reference__.items() if k != "$ref"}
+    if ret:
+        ret[TARGET] = reference.__subject__
+    return ret
 
 
 def to_draft4(schema):
@@ -101,11 +117,9 @@ class Rewriter:
     def rewrite(self, schema):
         if isinstance(schema, jsonref.JsonRef):
             target = self.rewrite(schema.__subject__)
-            siblings = {k: v for k, v in schema.__reference__.items()
-                        if k != "$ref"}
             if not self.respects_siblings:
                 return target
-            siblings = self.rewrite(siblings)
+            siblings = self.rewrite(get_siblings(schema))
             return {"allOf": [target, siblings]} if siblings else target
 
         if schema is True:
@@ -115,14 +129,17 @@ class Rewriter:
 
         ret, conjuncts = {}, []
         for k, v in schema.items():
-            if k in ("definitions", "$defs"):
+            if k in ("definitions", "$defs", TARGET):
                 # All references to them are resolved.
                 continue
-            if k in _UNSUPPORTED and self.supports(_UNSUPPORTED[k]):
-                if k != "contains" and (v is True or v == {}):
-                    # contains requires an item, even if anything matches.
-                    continue
+            if k == "$recursiveRef" and self.supports(DRAFT_2019):
                 raise UnsupportedKeyword(k)
+            if k in _INTRODUCED and not self.supports(_INTRODUCED[k]):
+                continue
+            if k in ("unevaluatedItems", "unevaluatedProperties"):
+                if self.supports(DRAFT_2019):
+                    conjuncts.append(self.rewrite_unevaluated(schema, k))
+                continue
             if k in _LATER:
                 if self.draft is None:
                     raise UnsupportedKeyword(k)
@@ -134,7 +151,8 @@ class Rewriter:
                 ret[k] = [self.rewrite(i) for i in v]
             elif k in ("properties", "patternProperties"):
                 ret[k] = {i: self.rewrite(j) for i, j in v.items()}
-            elif k in ("not", "additionalProperties"):
+            elif k in ("not", "additionalProperties", "contains",
+                       "propertyNames"):
                 ret[k] = self.rewrite(v)
             elif k == "dependencies":
                 # Draft 2019-09 split it into the two keywords below.
@@ -173,6 +191,132 @@ class Rewriter:
 
         if conjuncts:
             ret["allOf"] = ret.get("allOf", []) + conjuncts
+        return ret
+
+    def rewrite_unevaluated(self, schema, keyword):
+        ''' The restriction of what no applicable subschema evaluates. It is an
+            equivalent one only in conjunction with the rest of the schema. '''
+        value = self.rewrite(schema[keyword])
+        if not value:
+            return _TOP
+        others = {k: v for k, v in schema.items() if k != keyword}
+        cases = []
+        for conditions, evaluated in self.get_cases(others, keyword):
+            conditions = list(conditions.values())
+            if evaluated is None:
+                closed = _TOP
+            elif keyword == "unevaluatedItems":
+                closed = {"items": [_TOP] * evaluated,
+                          "additionalItems": value} if evaluated \
+                    else {"items": value}
+            else:
+                closed = {"additionalProperties": value}
+                for k, names in zip(("properties", "patternProperties"),
+                                    evaluated):
+                    closed[k] = {i: _TOP for i in sorted(names)}
+            cases.append({"allOf": [*conditions, closed]}
+                         if conditions else closed)
+        return cases[0] if len(cases) == 1 else {"anyOf": cases}
+
+    def get_cases(self, schema, keyword):
+        ''' What the subschemas that may apply evaluate, as a list of pairs:
+            the additional conditions, and either None for everything, the
+            number of items, or the names and patterns of properties.
+
+            Whatever is valid if only some of the applicable subschemas are
+            considered is also valid if all of them are. So there is no need
+            for a condition that further ones do not apply. '''
+
+        is_items = keyword == "unevaluatedItems"
+        nothing = 0 if is_items else (frozenset(), frozenset())
+
+        def join(e1, e2):
+            if e1 is None or e2 is None:
+                return None
+            return max(e1, e2) if is_items \
+                else (e1[0] | e2[0], e1[1] | e2[1])
+
+        def simplify(cases):
+            ''' Drop cases that are covered by a more general one. '''
+            ret = []
+            for i, (c1, e1) in enumerate(cases):
+                if not any((c2.keys() < c1.keys()
+                            or c2.keys() == c1.keys() and (e1 != e2 or j < i))
+                           and join(e1, e2) == e2
+                           for j, (c2, e2) in enumerate(cases) if i != j):
+                    ret.append((c1, e1))
+            if len(ret) > MAX_COMBINATIONS:
+                raise UnsupportedKeyword(keyword)
+            return ret
+
+        def combine(cases1, cases2):
+            return simplify([({**c1, **c2}, join(e1, e2))
+                             for c1, e1 in cases1 for c2, e2 in cases2])
+
+        def under(condition, cases):
+            key = json.dumps(condition, sort_keys=True)
+            return [({key: condition, **c}, e) for c, e in cases]
+
+        if isinstance(schema, jsonref.JsonRef):
+            siblings = get_siblings(schema)
+            return self.get_cases(siblings or schema.__subject__, keyword)
+        if isinstance(schema, bool):
+            return [({}, nothing)]
+
+        if is_items and "contains" in schema:
+            # According to the specification, contains does not evaluate items.
+            # But it does according to common validators.
+            raise UnsupportedKeyword(f"{keyword} together with contains")
+        evaluated = nothing
+        if keyword in schema:
+            evaluated = None
+        elif not is_items:
+            if "additionalProperties" in schema:
+                evaluated = None
+            else:
+                evaluated = tuple(frozenset(schema.get(k, ())) for k in (
+                    "properties", "patternProperties"))
+        elif isinstance(schema.get("items"), list):
+            evaluated = None if "additionalItems" in schema \
+                else len(schema["items"])
+        elif "items" in schema:
+            evaluated = None
+        ret = [({}, evaluated)]
+
+        for i in [*schema.get("allOf", ()),
+                  *(schema[k] for k in (TARGET,) if k in schema)]:
+            ret = combine(ret, self.get_cases(i, keyword))
+        for k in ("anyOf", "oneOf"):
+            if k not in schema:
+                continue
+            branches = [under(self.rewrite(i), self.get_cases(i, keyword))
+                        for i in schema[k]]
+            cases = [({}, nothing)]
+            for i in branches:
+                # Several alternatives of anyOf may apply.
+                cases = simplify(cases + (
+                    combine(cases, i) if k == "anyOf" else i))
+            ret = combine(ret, cases)
+        if "if" in schema and self.supports(DRAFT_7):
+            condition = self.rewrite(schema["if"])
+            positive = self.get_cases(schema["if"], keyword)
+            if "then" in schema:
+                positive = combine(
+                    positive, self.get_cases(schema["then"], keyword))
+            negative = self.get_cases(schema.get("else", True), keyword)
+            ret = combine(ret, simplify([
+                ({}, nothing), *under(condition, positive),
+                *under({"not": condition}, negative)]))
+        dependencies = [*schema.get("dependentSchemas", {}).items()]
+        if self.draft is None:
+            # Usually, they are only known to older drafts.
+            dependencies += schema.get("dependencies", {}).items()
+        for name, i in dependencies:
+            if isinstance(i, list):
+                continue
+            required = {"type": "object", "required": [name]}
+            ret = combine(ret, simplify([({}, nothing), *under(
+                required, self.get_cases(i, keyword))]))
         return ret
 
     def add_dependencies(self, ret, dependencies):

@@ -181,15 +181,26 @@ class TestKeywords(unittest.TestCase):
         self.assertTrue(isEquivalent(s, {}))
 
     def test_unsupported(self):
-        for schema in (declare(DRAFT_6, contains={"type": "string"}),
-                       declare(DRAFT_6, contains=True),
-                       declare(DRAFT_6, propertyNames={"maxLength": 3}),
-                       declare(DRAFT_2019, unevaluatedProperties=False),
-                       declare(DRAFT_2019, unevaluatedItems=False),
+        for schema in (declare(DRAFT_6, propertyNames={"format": "date"}),
+                       declare(DRAFT_2019, contains={"type": "string"},
+                               unevaluatedItems=False),
+                       declare(DRAFT_2019, **{"$recursiveRef": "#"}),
                        {"prefixItems": [{"type": "string"}]}):
             with self.subTest(schema):
                 with self.assertRaises(UnsupportedKeyword):
                     isSubschema({}, schema)
+
+    def test_unknown_to_declared_draft(self):
+        for draft, schema in (
+                (DRAFT_4, {"contains": {"type": "string"}}),
+                (DRAFT_4, {"propertyNames": {"maxLength": 3}}),
+                (DRAFT_7, {"unevaluatedProperties": False}),
+                (DRAFT_7, {"unevaluatedItems": False})):
+            with self.subTest(schema):
+                self.assertTrue(isEquivalent(declare(draft, **schema), {}))
+        s = declare(DRAFT_7, contains={"type": "null"}, minContains=2,
+                    maxContains=3)
+        self.assertTrue(isEquivalent(s, {"contains": {"type": "null"}}))
 
     def test_annotations(self):
         s = declare(DRAFT_2019, type="string",

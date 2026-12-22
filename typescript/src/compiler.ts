@@ -5,22 +5,21 @@
  */
 
 import {
-  allOf, anyOf, ArraySchema, BooleanSchema, BOT, INTEGERS, isEqual, isObject, NullSchema, NumericSchema,
-  ObjectSchema, Schema, StringSchema, subtract, TOP,
+  allOf, allTypes, anyOf, ArraySchema, BooleanSchema, BOT, INTEGERS, isEqual, isObject, NullSchema, NumericSchema,
+  ObjectSchema, restrictNames, Schema, StringSchema, subtract, TOP,
 } from './checkers';
-import { DRAFT_2019, DRAFT_6, DRAFT_7, Keywords, SchemaDocument } from './document';
+import {
+  DRAFT_2019, DRAFT_6, DRAFT_7, Keywords, Located, REFERENCE, SchemaDocument, splitReference,
+} from './document';
 import { UnsupportedKeywordError, UnsupportedRecursiveRefError } from './errors';
 import { Fraction, Interval, NumberSet } from './numbers';
 import { Pattern } from './regex';
 
-/** The drafts that introduced keywords we do not support. */
-const UNSUPPORTED = new Map([
-  ['contains', DRAFT_6],
-  ['propertyNames', DRAFT_6],
-  ['unevaluatedItems', DRAFT_2019],
-  ['unevaluatedProperties', DRAFT_2019],
-  ['$recursiveRef', DRAFT_2019],
-]);
+export const UNEVALUATED = ['unevaluatedItems', 'unevaluatedProperties'] as const;
+export type Unevaluated = typeof UNEVALUATED[number];
+/** Give up on unevaluated properties or items if there are more combinations of
+ *  subschemas that may apply. */
+const MAX_COMBINATIONS = 64;
 /** Keywords of later drafts. They are unknown to the supported ones, but if
  *  there is no declared draft, they are probably used on purpose. */
 const LATER = new Set(['prefixItems', '$dynamicRef']);
@@ -32,8 +31,52 @@ const TYPE_KEYWORDS = new Set([
   'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
   'minItems', 'maxItems', 'uniqueItems', 'items', 'additionalItems',
   'minProperties', 'maxProperties', 'required', 'properties', 'patternProperties', 'additionalProperties',
-  'dependencies', 'dependentRequired', 'dependentSchemas',
+  'dependencies', 'dependentRequired', 'dependentSchemas', 'contains', 'propertyNames',
 ]);
+
+/** What subschemas evaluate. Null stands for everything. */
+type Evaluated = { items: number; names: ReadonlySet<string>; patterns: ReadonlySet<string> } | null;
+const NOTHING: Evaluated = { items: 0, names: new Set(), patterns: new Set() };
+
+/** A combination of subschemas that may apply. */
+export interface Case {
+  /** The conditions for it. Equal ones have the same key. */
+  conditions: ReadonlyMap<string, () => Schema>;
+  evaluated: Evaluated;
+}
+
+function joinEvaluated(a: Evaluated, b: Evaluated): Evaluated {
+  return a && b && {
+    items: Math.max(a.items, b.items),
+    names: new Set([...a.names, ...b.names]),
+    patterns: new Set([...a.patterns, ...b.patterns]),
+  };
+}
+
+function isIncluded(a: Evaluated, b: Evaluated): boolean {
+  if (!a || !b) return !b;
+  return a.items <= b.items && [...a.names].every((i) => b.names.has(i))
+    && [...a.patterns].every((i) => b.patterns.has(i));
+}
+
+/** Drop cases that are covered by a more general one. */
+function simplifyCases(cases: readonly Case[], keyword: Unevaluated): Case[] {
+  const result = cases.filter((a, i) => !cases.some((b, j) => {
+    if (i === j || ![...b.conditions.keys()].every((key) => a.conditions.has(key))) return false;
+    if (!isIncluded(a.evaluated, b.evaluated)) return false;
+    // Keep the first one of equal cases.
+    return b.conditions.size < a.conditions.size || j < i || !isIncluded(b.evaluated, a.evaluated);
+  }));
+  if (result.length > MAX_COMBINATIONS) throw new UnsupportedKeywordError(keyword);
+  return result;
+}
+
+function combineCases(first: readonly Case[], second: readonly Case[], keyword: Unevaluated): Case[] {
+  return simplifyCases(first.flatMap((a) => second.map((b) => ({
+    conditions: new Map([...a.conditions, ...b.conditions]),
+    evaluated: joinEvaluated(a.evaluated, b.evaluated),
+  }))), keyword);
+}
 
 export interface Options {
   /** Treat format as an annotation that does not restrict strings. */
@@ -58,13 +101,12 @@ export class Compiler {
   }
 
   private compileKeywords(schema: Keywords, base: string): Schema {
-    if (typeof schema.$ref === 'string') {
-      const target = this.compileReference(schema.$ref, base);
-      if (!this.document.respectsSiblings) return target;
-      const { $ref: _, ...siblings } = schema;
-      return target.meet(this.compileKeywords(siblings, base));
+    const { ref, siblings } = splitReference(schema);
+    if (ref !== undefined) {
+      const target = this.compileReference(ref, base);
+      return this.document.respectsSiblings ? target.meet(this.compileKeywords(siblings, base)) : target;
     }
-    for (const [key, value] of Object.entries(schema)) this.checkSupport(key, value);
+    for (const key of Object.keys(schema)) this.checkSupport(key);
 
     const compile = (i: unknown): Schema => this.compile(i, base);
     let result = this.compileValues(schema, this.compileTypes(schema, base));
@@ -82,25 +124,129 @@ export class Compiler {
       }
       if (schema.else !== undefined) result = result.meet(anyOf([compile(schema.if), compile(schema.else)]));
     }
+    for (const keyword of UNEVALUATED) {
+      if (schema[keyword] !== undefined && this.document.supports(DRAFT_2019)) {
+        result = result.meet(this.compileUnevaluated(schema, base, keyword));
+      }
+    }
     return result;
   }
 
-  private checkSupport(key: string, value: unknown): void {
-    const since = UNSUPPORTED.get(key);
-    if (since !== undefined && this.document.supports(since)) {
-      // contains requires an item, even if anything matches.
-      const isTrivial = key !== 'contains' && (value === true || isEqual(value, {}));
-      if (!isTrivial) throw new UnsupportedKeywordError(key);
+  /** The restriction of what no applicable subschema evaluates. It is only
+   *  correct in conjunction with the rest of the schema. */
+  compileUnevaluated(schema: Keywords, base: string, keyword: Unevaluated): Schema {
+    const value = this.compile(schema[keyword], base);
+    if (value.isTop) return TOP;
+    const { [keyword]: _, ...others } = schema;
+    return anyOf(this.getCases(others, base, keyword).map(({ conditions, evaluated }) => {
+      let closed = TOP;
+      if (evaluated && keyword === 'unevaluatedItems') {
+        closed = anyOf([...allTypes('array'), ArraySchema.of({
+          firstItems: Array<Schema>(evaluated.items).fill(TOP), otherItems: value,
+        })]);
+      } else if (evaluated) {
+        closed = anyOf([...allTypes('object'), ObjectSchema.of({
+          properties: new Map([...evaluated.names].map((i) => [i, TOP])),
+          patternProperties: new Map([...evaluated.patterns].map((i) => [Pattern.from(i), TOP])),
+          additionalProperties: value,
+        })]);
+      }
+      return allOf([...[...conditions.values()].map((i) => i()), closed]);
+    }));
+  }
+
+  /**
+   * What the subschemas that may apply evaluate.
+   *
+   * Whatever is valid if only some of the applicable subschemas are considered
+   * is also valid if all of them are. So there is no need for a condition that
+   * further ones do not apply.
+   */
+  getCases(schema: unknown, base: string, keyword: Unevaluated): Case[] {
+    const nothing: Case = { conditions: new Map(), evaluated: NOTHING };
+    if (!isObject(schema)) return [nothing];
+    const { ref, siblings } = splitReference(schema);
+    if (ref !== undefined) {
+      return this.document.respectsSiblings ? this.getCases(siblings, base, keyword)
+        : this.follow(ref, base, (target) => this.getCases(target.schema, target.base, keyword));
     }
-    if (LATER.has(key) && this.document.draft === null) throw new UnsupportedKeywordError(key);
+
+    const cases = (i: unknown): Case[] => this.getCases(i, this.document.baseOf(i, base), keyword);
+    const combine = (a: readonly Case[], b: readonly Case[]): Case[] => combineCases(a, b, keyword);
+    const under = (condition: unknown, isNegated: boolean, all: readonly Case[]): Case[] => {
+      const key = JSON.stringify([isNegated, base, condition]);
+      const create = (): Schema => (isNegated
+        ? this.compileNegation(condition, base) : this.compile(condition, this.document.baseOf(condition, base)));
+      return all.map((i) => ({ ...i, conditions: new Map([[key, create], ...i.conditions]) }));
+    };
+
+    let result: Case[] = [{ ...nothing, evaluated: this.getEvaluated(schema, keyword) }];
+    for (const i of (schema.allOf ?? []) as unknown[]) result = combine(result, cases(i));
+    const reference = (schema as Keywords)[REFERENCE];
+    if (reference !== undefined) {
+      result = combine(result, this.follow(
+        reference, base, (target) => this.getCases(target.schema, target.base, keyword)));
+    }
+    for (const key of ['anyOf', 'oneOf']) {
+      if (!schema[key]) continue;
+      let alternatives = [nothing];
+      for (const i of schema[key] as unknown[]) {
+        const branch = under(i, false, cases(i));
+        // Several alternatives of anyOf may apply.
+        alternatives = simplifyCases(
+          [...alternatives, ...(key === 'anyOf' ? combine(alternatives, branch) : branch)], keyword);
+      }
+      result = combine(result, alternatives);
+    }
+    if (schema.if !== undefined && this.document.supports(DRAFT_7)) {
+      const positive = combine(cases(schema.if), cases(schema.then));
+      result = combine(result, simplifyCases([
+        nothing, ...under(schema.if, false, positive), ...under(schema.if, true, cases(schema.else))], keyword));
+    }
+    // Usually, dependencies are only known to older drafts.
+    for (const key of ['dependentSchemas', ...(this.document.draft === null ? ['dependencies'] : [])]) {
+      for (const [name, i] of Object.entries((schema[key] ?? {}) as Keywords)) {
+        if (Array.isArray(i)) continue;
+        result = combine(result, simplifyCases(
+          [nothing, ...under({ type: 'object', required: [name] }, false, cases(i))], keyword));
+      }
+    }
+    return result;
+  }
+
+  /** What the keywords themselves evaluate, regardless of subschemas. */
+  private getEvaluated(schema: Keywords, keyword: Unevaluated): Evaluated {
+    if (schema[keyword] !== undefined) return null;
+    if (keyword === 'unevaluatedProperties') {
+      return schema.additionalProperties === undefined ? {
+        items: 0, names: new Set(Object.keys(schema.properties ?? {})),
+        patterns: new Set(Object.keys(schema.patternProperties ?? {})),
+      } : null;
+    }
+    // According to the specification, contains does not evaluate items. But it
+    // does according to common validators.
+    if (schema.contains !== undefined) throw new UnsupportedKeywordError(`${keyword} together with contains`);
+    if (Array.isArray(schema.items)) {
+      return schema.additionalItems === undefined ? { ...NOTHING!, items: schema.items.length } : null;
+    }
+    return schema.items === undefined ? NOTHING : null;
+  }
+
+  private checkSupport(key: string): void {
+    if ((key === '$recursiveRef' && this.document.supports(DRAFT_2019))
+      || (LATER.has(key) && this.document.draft === null)) throw new UnsupportedKeywordError(key);
   }
 
   private compileReference(ref: string, base: string): Schema {
+    return this.follow(ref, base, (target) => this.compile(target.schema, target.base));
+  }
+
+  private follow<T>(ref: string, base: string, operation: (target: Located) => T): T {
     const target = this.document.dereference(ref, base);
     if (this.active.has(target.schema)) throw new UnsupportedRecursiveRefError(ref);
     this.active.add(target.schema);
     try {
-      return this.compile(target.schema, target.base);
+      return operation(target);
     } finally {
       this.active.delete(target.schema);
     }
@@ -167,12 +313,18 @@ export class Compiler {
     const { items, additionalItems } = schema;
     const hasList = Array.isArray(items);
     const others = hasList ? additionalItems : items;
+    const hasLimits = this.document.supports(DRAFT_2019);
     return ArraySchema.of({
       minItems: schema.minItems as number | undefined,
       maxItems: schema.maxItems as number | undefined,
       uniqueItems: schema.uniqueItems as boolean | undefined,
       firstItems: hasList ? items.map((i) => this.compile(i, base)) : [],
       otherItems: others === undefined ? TOP : this.compile(others, base),
+      contains: schema.contains === undefined || !this.document.supports(DRAFT_6) ? [] : [[
+        this.compile(schema.contains, base),
+        hasLimits && typeof schema.minContains === 'number' ? schema.minContains : 1,
+        hasLimits && typeof schema.maxContains === 'number' ? schema.maxContains : Infinity,
+      ]],
     });
   }
 
@@ -191,7 +343,7 @@ export class Compiler {
         dependencies.set(key, dependencies.get(key)?.meet(dependency) ?? dependency);
       }
     }
-    return ObjectSchema.of({
+    const result = ObjectSchema.of({
       properties: new Map(compileAll(schema.properties)),
       patternProperties: new Map(compileAll(schema.patternProperties).map(([k, v]) => [Pattern.from(k), v])),
       additionalProperties: schema.additionalProperties === undefined
@@ -201,6 +353,8 @@ export class Compiler {
       maxProperties: schema.maxProperties as number | undefined,
       dependencies: new Map([...dependencies].filter(([, i]) => !i.isTop)),
     });
+    return schema.propertyNames === undefined || !this.document.supports(DRAFT_6) ? result
+      : result.meet(restrictNames(this.compile(schema.propertyNames, base)));
   }
 }
 

@@ -17,6 +17,7 @@ from jsonsubschema._checkers import (
     JSONtop,
     JSONbot,
     negate,
+    restrict_names,
     subtract
 )
 
@@ -385,6 +386,9 @@ def simplify_schema_and_embed_checkers(s):
             s["items"] = [simplify_schema_and_embed_checkers(
                 i) for i in s["items"]]
 
+    if "contains" in s:
+        s["contains"] = simplify_schema_and_embed_checkers(s["contains"])
+
     if "additionalItems" in s and utils.is_dict(s["additionalItems"]):
         s["additionalItems"] = simplify_schema_and_embed_checkers(
             s["additionalItems"])
@@ -409,6 +413,9 @@ def simplify_schema_and_embed_checkers(s):
 
     #
     if "type" in s:
+        if s["type"] == "object" and "propertyNames" in s:
+            names = simplify_schema_and_embed_checkers(s.pop("propertyNames"))
+            return typeToConstructor["object"](s).meet(restrict_names(names))
         return typeToConstructor.get(s["type"])(s)
 
     if "not" in s:

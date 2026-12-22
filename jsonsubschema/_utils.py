@@ -82,7 +82,10 @@ def _multiple_of(validator, factor, instance, schema):
 # Integers are a matter of value in our type system, i.e., 1.0 is an integer.
 _EnumValidator = jsonschema.validators.extend(
     jsonschema.Draft4Validator,
-    validators={"multipleOf": _multiple_of},
+    validators={
+        "multipleOf": _multiple_of,
+        **{k: jsonschema.Draft201909Validator.VALIDATORS[k]
+           for k in ("contains", "propertyNames")}},
     type_checker=jsonschema.Draft4Validator.TYPE_CHECKER.redefine(
         "integer", lambda _, instance: is_int_equiv(instance)))
 

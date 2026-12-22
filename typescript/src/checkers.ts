@@ -6,7 +6,9 @@
  */
 
 import { Automaton } from './automaton';
-import { UnsupportedError, UnsupportedNegationError, UnsupportedRegexError } from './errors';
+import {
+  UnsupportedError, UnsupportedKeywordError, UnsupportedNegationError, UnsupportedRegexError,
+} from './errors';
 import { hasFormat, includes, areDisjoint, isConsistent, simplify } from './formats';
 import { Fraction, Interval, NumberSet, ONE } from './numbers';
 import { combine, Pattern } from './regex';
@@ -207,7 +209,7 @@ export class StringSchema extends Schema {
       new StringSchema(minLength, maxLength, pattern, required, excluded, values));
   }
 
-  private get hasFormats(): boolean {
+  get hasFormats(): boolean {
     return this.required.length > 0 || this.excluded.length > 0;
   }
 
@@ -519,6 +521,9 @@ abstract class Composite extends Schema {
   }
 }
 
+/** How many items at least and at most comply with a schema. */
+type Contained = readonly [schema: Schema, min: number, max: number];
+
 interface ArraySpec {
   minItems?: number;
   maxItems?: number;
@@ -526,6 +531,46 @@ interface ArraySpec {
   /** The first items may have individual schemas. */
   firstItems?: readonly Schema[];
   otherItems?: Schema;
+  contains?: readonly Contained[];
+}
+
+/** Express what an array contains by other keywords if possible, and merge the
+ *  constraints for the same schema. */
+function simplifyContains(spec: ArraySpec): ArraySpec {
+  let { minItems = 0, maxItems = Infinity, firstItems = [], otherItems = TOP } = spec;
+  const contains = new Map<Schema, readonly [number, number]>();
+  for (const [schema, min, max] of spec.contains ?? []) {
+    if (schema.isTop) {
+      minItems = Math.max(minItems, min);
+      maxItems = Math.min(maxItems, max);
+      continue;
+    }
+    if (max === 0 && min === 0) {
+      const others = tryTo(() => schema.negate());
+      if (others) {
+        firstItems = firstItems.map((i) => i.meet(others));
+        otherItems = otherItems.meet(others);
+        continue;
+      }
+    }
+    const [otherMin, otherMax] = contains.get(schema) ?? [0, Infinity];
+    contains.set(schema, [Math.max(min, otherMin), Math.min(max, otherMax)]);
+  }
+  return {
+    ...spec, minItems, maxItems, firstItems, otherItems,
+    contains: [...contains].map(([schema, [min, max]]) => [schema, min, max] as const)
+      .filter(([, min, max]) => min > 0 || max !== Infinity).sort(([a], [b]) => a.id - b.id),
+  };
+}
+
+/** The result of an operation, or null if it is not supported. */
+function tryTo<T>(operation: () => T): T | null {
+  try {
+    return operation();
+  } catch (e) {
+    if (e instanceof UnsupportedError) return null;
+    throw e;
+  }
 }
 
 export class ArraySchema extends Composite {
@@ -534,25 +579,61 @@ export class ArraySchema extends Composite {
 
   private constructor(
     readonly minItems: number,
+    /** Without the limit that results from what it contains. */
+    private readonly declaredMinItems: number,
     readonly maxItems: number,
     /** Without the limit that results from the schemas of the items. */
     private readonly declaredMaxItems: number,
     readonly uniqueItems: boolean,
     readonly firstItems: readonly Schema[],
     readonly otherItems: Schema,
+    private readonly contains: readonly Contained[],
   ) {
     super();
-    this.isBot = minItems > maxItems;
+    this.isBot = minItems > maxItems || contains.some((i) => tryTo(() => this.isContradictory(...i)));
   }
 
   static of(spec: ArraySpec = {}): ArraySchema {
-    const { minItems = 0, maxItems: declared = Infinity, firstItems = [], otherItems = TOP } = spec;
+    const { minItems: declaredMin = 0, maxItems: declared = Infinity, firstItems = [], otherItems = TOP, contains = [] } =
+      spec.contains?.length ? simplifyContains(spec) : spec;
+    const minItems = Math.max(declaredMin, ...contains.map(([, min]) => min));
     // Arrays must end before the first impossible item.
     const end = [...firstItems, otherItems].findIndex((i) => i.isBot);
     const maxItems = Math.min(declared, end < 0 ? Infinity : end);
     const uniqueItems = (spec.uniqueItems ?? false) && maxItems > 1;
-    return intern('array', [minItems, limit(declared), uniqueItems, firstItems.map((i) => i.id), otherItems.id], () =>
-      new ArraySchema(minItems, maxItems, declared, uniqueItems, firstItems, otherItems));
+    return intern('array', [
+      declaredMin, limit(declared), uniqueItems, firstItems.map((i) => i.id), otherItems.id,
+      contains.map(([schema, min, max]) => [schema.id, min, limit(max)]),
+    ], () => new ArraySchema(
+      minItems, declaredMin, maxItems, declared, uniqueItems, firstItems, otherItems, contains));
+  }
+
+  /** How many of the items before the given end satisfy a predicate on their
+   *  schemas. */
+  private countItems(end: number, predicate: (schema: Schema) => boolean): number {
+    const first = this.firstItems.slice(0, end);
+    const count = first.filter(predicate).length;
+    return end > first.length && predicate(this.otherItems) ? count + end - first.length : count;
+  }
+
+  /** Whether arrays cannot contain that many items. */
+  private isContradictory(schema: Schema, min: number, max: number): boolean {
+    return min > max
+      || this.countItems(this.maxItems, (i) => !i.meet(schema).isBot) < min
+      || (max !== Infinity && this.countItems(this.minItems, (i) => i.isSubtype(schema)) > max)
+      || this.contains.some(([other, , otherMax]) => min > otherMax && schema.isSubtype(other));
+  }
+
+  /** Whether the number of items that comply with the schema is known to be
+   *  within the limits. */
+  private isContaining(schema: Schema, min: number, max: number): boolean {
+    // An item that has to exist also complies with one of these.
+    const possible = anyOf([...this.firstItems, this.otherItems]);
+    return (this.contains.some(([other, otherMin]) => otherMin >= min && other.meet(possible).isSubtype(schema))
+        || this.countItems(this.minItems, (i) => i.isSubtype(schema)) >= min)
+      && (max === Infinity
+        || this.contains.some(([other, , otherMax]) => otherMax <= max && schema.meet(possible).isSubtype(other))
+        || this.countItems(this.maxItems, (i) => !i.meet(schema).isBot) <= max);
   }
 
   itemAt(index: number): Schema {
@@ -578,8 +659,9 @@ export class ArraySchema extends Composite {
       }
     }
     return ArraySchema.of({
-      minItems: Math.max(this.minItems, other.minItems),
+      minItems: Math.max(this.declaredMinItems, other.declaredMinItems),
       maxItems, firstItems, otherItems,
+      contains: [...this.contains, ...other.contains],
       uniqueItems: this.uniqueItems || other.uniqueItems,
     });
   }
@@ -588,6 +670,7 @@ export class ArraySchema extends Composite {
     if (!(other instanceof ArraySchema)) return false;
     if (this.minItems < other.minItems || this.maxItems > other.maxItems) return false;
     if (other.uniqueItems && !this.uniqueItems && this.maxItems > 1) return false;
+    if (!other.contains.every((i) => this.isContaining(...i))) return false;
     // One more, to also compare the schemas of all other items.
     const count = Math.max(this.firstItems.length, other.firstItems.length) + 1;
     for (let i = 0; i < count && i < this.maxItems; i++) {
@@ -601,8 +684,9 @@ export class ArraySchema extends Composite {
     const count = this.firstItems.length;
     const others = [...other.firstItems.slice(count), other.otherItems];
     return ArraySchema.of({
-      minItems: this.minItems,
+      minItems: this.declaredMinItems,
       maxItems: this.declaredMaxItems,
+      contains: this.contains,
       uniqueItems: this.uniqueItems,
       firstItems: this.firstItems.map((item, i) => item.relax(other.itemAt(i))),
       otherItems: others.every((i) => i.isSubtype(this.otherItems)) ? TOP : this.otherItems,
@@ -612,7 +696,15 @@ export class ArraySchema extends Composite {
   accepts(value: unknown): boolean | null {
     if (!Array.isArray(value) || value.length < this.minItems || value.length > this.maxItems) return false;
     if (this.uniqueItems && value.some((i, index) => value.slice(0, index).some((j) => isEqual(i, j)))) return false;
-    return all(value.map((item, i) => this.itemAt(i).accepts(item)));
+    return all([
+      ...value.map((item, i) => this.itemAt(i).accepts(item)),
+      ...this.contains.map(([schema, min, max]) => {
+        const results = value.map((i) => schema.accepts(i));
+        const certain = results.filter((i) => i).length;
+        const possible = results.filter((i) => i !== false).length;
+        if (certain > max || possible < min) return false;
+        return certain >= min && possible <= max ? true : null;
+      })]);
   }
 
   protected computeComplement(): Schema {
@@ -620,13 +712,17 @@ export class ArraySchema extends Composite {
     const count = this.otherItems.isTop ? this.firstItems.length : this.maxItems;
     if (this.uniqueItems || count > MAX_NEGATED_ITEMS) throw new UnsupportedNegationError('array');
     const negated: Schema[] = allTypes('array');
-    if (this.minItems > 0) negated.push(ArraySchema.of({ maxItems: this.minItems - 1 }));
+    if (this.declaredMinItems > 0) negated.push(ArraySchema.of({ maxItems: this.declaredMinItems - 1 }));
     if (this.maxItems !== Infinity) negated.push(ArraySchema.of({ minItems: this.maxItems + 1 }));
     for (let i = 0; i < Math.min(count, this.maxItems); i++) {
       if (this.itemAt(i).isTop) continue;
       negated.push(ArraySchema.of({
         firstItems: [...Array<Schema>(i).fill(TOP), this.itemAt(i).negate()], minItems: i + 1,
       }));
+    }
+    for (const [schema, min, max] of this.contains) {
+      if (min > 0) negated.push(ArraySchema.of({ contains: [[schema, 0, min - 1]] }));
+      if (max !== Infinity) negated.push(ArraySchema.of({ contains: [[schema, max + 1, Infinity]] }));
     }
     return anyOf(negated);
   }
@@ -652,6 +748,8 @@ export class ObjectSchema extends Composite {
   readonly required: ReadonlySet<string>;
   readonly minProperties: number;
   readonly maxProperties: number;
+  /** Without the limit that results from required properties. */
+  private readonly declaredMinProperties: number;
   /** Without the limit that results from the schemas of the properties. */
   private readonly declaredMaxProperties: number;
   readonly dependencies: ReadonlyMap<string, Schema>;
@@ -666,6 +764,7 @@ export class ObjectSchema extends Composite {
     this.additionalProperties = spec.additionalProperties;
     this.required = new Set(spec.required);
     this.dependencies = spec.dependencies;
+    this.declaredMinProperties = spec.minProperties;
     this.minProperties = Math.max(spec.minProperties, this.required.size);
     let maxProperties = this.declaredMaxProperties = spec.maxProperties;
     if (this.additionalProperties.isBot && [...this.patternProperties.values()].every((i) => i.isBot)) {
@@ -721,8 +820,10 @@ export class ObjectSchema extends Composite {
     return allOf(indices.map((i) => this.patternProperties.get(this.patterns[i])!));
   }
 
-  private hasOtherKeysThan(other: ObjectSchema): boolean {
-    return [...this.patternProperties.keys()].some((i) => !other.patternProperties.has(i));
+  /** Whether there are patterns that the other side does not know, except for
+   *  the given ones. */
+  private hasOtherKeysThan(other: ObjectSchema, except: ReadonlyMap<Pattern, Schema>): boolean {
+    return this.patterns.some((i) => !other.patternProperties.has(i) && !except.has(i));
   }
 
   protected meetWith(other: Schema): Schema {
@@ -736,27 +837,34 @@ export class ObjectSchema extends Composite {
       if (!properties.has(key)) properties.set(key, this.schemaFor(key).meet(other.schemaFor(key)));
     }
     let patternProperties = joinMaps(this.patternProperties, other.patternProperties);
-    if ([[this, other], [other, this]].some(([a, b]) => !a.additionalProperties.isTop && b.hasOtherKeysThan(a))) {
+    // What is forbidden on one side remains forbidden.
+    const forbidden = new Map([...patternProperties].filter(([, i]) => i.isBot));
+    if ([[this, other], [other, this]].some(([a, b]) =>
+      !a.additionalProperties.isTop && b.hasOtherKeysThan(a, forbidden))) {
       // A key matching a pattern of only one side is an additional property of
       // the other one, which restricts it.
-      patternProperties = new Map();
-      for (const { keys, indices, otherIndices } of partitionKeys(this, other)) {
+      patternProperties = forbidden;
+      for (const { keys, indices, otherIndices } of partitionKeys(this, other, false)) {
         if (!indices.length && !otherIndices.length) continue;
         const rest = combine(() => keys.difference(
           Automaton.literals([...properties.keys()].filter((i) => keys.accepts(i)))));
-        if (rest.isEmpty) continue;
-        patternProperties.set(Pattern.fromAutomaton(rest),
-          this.schemaForPatterns(indices).meet(other.schemaForPatterns(otherIndices)));
+        const pattern = Pattern.fromAutomaton(rest);
+        if (rest.isEmpty || patternProperties.has(pattern)) continue;
+        patternProperties.set(
+          pattern, this.schemaForPatterns(indices).meet(other.schemaForPatterns(otherIndices)));
       }
     }
-    return ObjectSchema.of({
+    const result = ObjectSchema.of({
       properties, patternProperties,
       additionalProperties: this.additionalProperties.meet(other.additionalProperties),
       required: [...this.required, ...other.required],
       minProperties: Math.max(this.minProperties, other.minProperties),
-      maxProperties: Math.min(this.maxProperties, other.maxProperties),
+      maxProperties: Math.min(this.declaredMaxProperties, other.declaredMaxProperties),
       dependencies: joinMaps(this.dependencies, other.dependencies),
     });
+    // Usually, the names still imply the same limit.
+    const maxProperties = Math.min(this.maxProperties, other.maxProperties);
+    return result.maxProperties <= maxProperties ? result : result.with({ maxProperties });
   }
 
   /** Each key that can occur must have a schema that is a subtype of all the
@@ -765,7 +873,9 @@ export class ObjectSchema extends Composite {
     if (!(other instanceof ObjectSchema)) return false;
     if (this.dependencies.size || other.dependencies.size) return this.isSubtypeWithDependencies(other);
     if ([...other.required].some((i) => !this.required.has(i))) return false;
-    if (this.minProperties < other.minProperties || this.maxProperties > other.maxProperties) return false;
+    // The names and required properties imply the other limits.
+    if (this.minProperties < other.declaredMinProperties
+      || this.maxProperties > other.declaredMaxProperties) return false;
     const isKeySubtype = (key: string): boolean => {
       const schema = this.schemaFor(key);
       return other.schemasFor(key).every((i) => schema.isSubtype(i));
@@ -885,18 +995,54 @@ interface KeyGroup { keys: Automaton; indices: readonly number[]; otherIndices: 
 /**
  * Partition all possible keys by the patterns they match. This includes the
  * keys in properties, as excluding many of them in advance would be expensive.
+ *
+ * Keys that the first schema forbids are left out. Alternatively, all patterns
+ * that only forbid keys are ignored.
  */
-function partitionKeys(a: ObjectSchema, b: ObjectSchema): KeyGroup[] {
-  let parts: KeyGroup[] = [{ keys: Automaton.EVERYTHING, indices: [], otherIndices: [] }];
-  for (const [side, schema] of [['indices', a], ['otherIndices', b]] as const) {
-    [...schema.patternProperties.keys()].forEach((pattern, index) => {
-      parts = combine(() => parts.flatMap((part) => [
-        { ...part, keys: part.keys.difference(pattern.automaton) },
-        { ...part, keys: part.keys.intersect(pattern.automaton), [side]: [...part[side], index] },
-      ]).filter(({ keys }) => !keys.isEmpty), pattern);
+function partitionKeys(a: ObjectSchema, b: ObjectSchema, includeForbidden = true): KeyGroup[] {
+  const patterns = new Map<Pattern, [number[], number[]]>();
+  [a, b].forEach((schema, side) => {
+    [...schema.patternProperties].forEach(([pattern, { isBot }], index) => {
+      if (isBot && !includeForbidden) return;
+      const indices = patterns.get(pattern) ?? [[], []];
+      indices[side].push(index);
+      patterns.set(pattern, indices);
     });
+  });
+  let parts: KeyGroup[] = [{ keys: Automaton.EVERYTHING, indices: [], otherIndices: [] }];
+  for (const [pattern, [indices, otherIndices]] of patterns) {
+    const isForbidden = indices.length > 0 && a.patternProperties.get(pattern)!.isBot;
+    parts = combine(() => parts.flatMap((part) => [
+      { ...part, keys: part.keys.difference(pattern.automaton) },
+      ...(isForbidden ? [] : [{
+        keys: part.keys.intersect(pattern.automaton),
+        indices: [...part.indices, ...indices],
+        otherIndices: [...part.otherIndices, ...otherIndices],
+      }]),
+    ]).filter(({ keys }) => !keys.isEmpty), pattern);
   }
   return parts;
+}
+
+/** The schema of objects all of whose keys comply with a schema. */
+export function restrictNames(names: Schema): Schema {
+  if (names.isTop) return ObjectSchema.of();
+  const strings = names.alternatives.filter((i) => i instanceof StringSchema);
+  if (strings.some((i) => i.hasFormats)) throw new UnsupportedKeywordError('propertyNames');
+  if (strings.every((i) => i.values)) {
+    return ObjectSchema.of({
+      properties: new Map(strings.flatMap((i) => i.values!).map((i) => [i, TOP])),
+      additionalProperties: BOT,
+    });
+  }
+  if (strings.some((i) => !i.pattern && !i.minLength && i.maxLength === Infinity)) return ObjectSchema.of();
+  const patterns = strings.flatMap((i) => i.pattern ?? []);
+  const forbidden = combine(() => strings.reduce((rest, { pattern, minLength, maxLength }) => {
+    const allowed = pattern?.automaton ?? Automaton.EVERYTHING;
+    return rest.difference(minLength || maxLength !== Infinity
+      ? allowed.intersect(Automaton.lengths(minLength, maxLength)) : allowed);
+  }, Automaton.EVERYTHING), ...patterns);
+  return ObjectSchema.of({ patternProperties: new Map([[Pattern.fromAutomaton(forbidden), BOT]]) });
 }
 
 export class AnyOf extends Schema {
