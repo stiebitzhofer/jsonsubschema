@@ -89,7 +89,8 @@ export class Compiler {
 
   constructor(readonly document: SchemaDocument, private readonly options: Options) {}
 
-  /** The canonical form of a schema. References are relative to the base. */
+  /** The canonical form of a schema. References are relative to the base, which
+   *  already takes its own $id into account. */
   compile(schema: unknown, base: string): Schema {
     if (schema === true) return TOP;
     if (schema === false) return BOT;
@@ -100,6 +101,11 @@ export class Compiler {
     return result;
   }
 
+  /** Likewise, but for a schema within another one that has the given base. */
+  private compileWithin(schema: unknown, base: string): Schema {
+    return this.compile(schema, this.document.baseOf(schema, base));
+  }
+
   private compileKeywords(schema: Keywords, base: string): Schema {
     const { ref, siblings } = splitReference(schema);
     if (ref !== undefined) {
@@ -108,7 +114,7 @@ export class Compiler {
     }
     for (const key of Object.keys(schema)) this.checkSupport(key);
 
-    const compile = (i: unknown): Schema => this.compile(i, base);
+    const compile = (i: unknown): Schema => this.compileWithin(i, base);
     let result = this.compileValues(schema, this.compileTypes(schema, base));
     if (schema.allOf) result = result.meet(allOf((schema.allOf as unknown[]).map(compile)));
     if (schema.anyOf) result = result.meet(anyOf((schema.anyOf as unknown[]).map(compile)));
@@ -135,7 +141,7 @@ export class Compiler {
   /** The restriction of what no applicable subschema evaluates. It is only
    *  correct in conjunction with the rest of the schema. */
   compileUnevaluated(schema: Keywords, base: string, keyword: Unevaluated): Schema {
-    const value = this.compile(schema[keyword], base);
+    const value = this.compileWithin(schema[keyword], base);
     if (value.isTop) return TOP;
     const { [keyword]: _, ...others } = schema;
     return anyOf(this.getCases(others, base, keyword).map(({ conditions, evaluated }) => {
@@ -176,7 +182,7 @@ export class Compiler {
     const under = (condition: unknown, isNegated: boolean, all: readonly Case[]): Case[] => {
       const key = JSON.stringify([isNegated, base, condition]);
       const create = (): Schema => (isNegated
-        ? this.compileNegation(condition, base) : this.compile(condition, this.document.baseOf(condition, base)));
+        ? this.compileNegation(condition, base) : this.compileWithin(condition, base));
       return all.map((i) => ({ ...i, conditions: new Map([[key, create], ...i.conditions]) }));
     };
 
@@ -255,9 +261,9 @@ export class Compiler {
   private compileNegation(schema: unknown, base: string): Schema {
     // Not everything can be negated, so avoid doing it twice.
     if (isObject(schema) && Object.keys(schema).length === 1 && schema.not !== undefined) {
-      return this.compile(schema.not, base);
+      return this.compileWithin(schema.not, base);
     }
-    return this.compile(schema, base).negate();
+    return this.compileWithin(schema, base).negate();
   }
 
   /** The values of enum and const that comply with the given schema. */
@@ -318,10 +324,10 @@ export class Compiler {
       minItems: schema.minItems as number | undefined,
       maxItems: schema.maxItems as number | undefined,
       uniqueItems: schema.uniqueItems as boolean | undefined,
-      firstItems: hasList ? items.map((i) => this.compile(i, base)) : [],
-      otherItems: others === undefined ? TOP : this.compile(others, base),
+      firstItems: hasList ? items.map((i) => this.compileWithin(i, base)) : [],
+      otherItems: others === undefined ? TOP : this.compileWithin(others, base),
       contains: schema.contains === undefined || !this.document.supports(DRAFT_6) ? [] : [[
-        this.compile(schema.contains, base),
+        this.compileWithin(schema.contains, base),
         hasLimits && typeof schema.minContains === 'number' ? schema.minContains : 1,
         hasLimits && typeof schema.maxContains === 'number' ? schema.maxContains : Infinity,
       ]],
@@ -330,7 +336,7 @@ export class Compiler {
 
   private compileObject(schema: Keywords, base: string): Schema {
     const compileAll = (value: unknown): [string, Schema][] =>
-      Object.entries((value ?? {}) as Keywords).map(([k, v]) => [k, this.compile(v, base)]);
+      Object.entries((value ?? {}) as Keywords).map(([k, v]) => [k, this.compileWithin(v, base)]);
     const dependencies = new Map<string, Schema>();
     // Draft 2019-09 split dependencies into the other two.
     const keywords = [
@@ -339,7 +345,7 @@ export class Compiler {
     for (const keyword of keywords) {
       for (const [key, value] of Object.entries((schema[keyword] ?? {}) as Keywords)) {
         const dependency = Array.isArray(value)
-          ? this.compile({ required: value }, base) : this.compile(value, base);
+          ? this.compileWithin({ required: value }, base) : this.compileWithin(value, base);
         dependencies.set(key, dependencies.get(key)?.meet(dependency) ?? dependency);
       }
     }
@@ -347,14 +353,14 @@ export class Compiler {
       properties: new Map(compileAll(schema.properties)),
       patternProperties: new Map(compileAll(schema.patternProperties).map(([k, v]) => [Pattern.from(k), v])),
       additionalProperties: schema.additionalProperties === undefined
-        ? TOP : this.compile(schema.additionalProperties, base),
+        ? TOP : this.compileWithin(schema.additionalProperties, base),
       required: schema.required as string[] | undefined,
       minProperties: schema.minProperties as number | undefined,
       maxProperties: schema.maxProperties as number | undefined,
       dependencies: new Map([...dependencies].filter(([, i]) => !i.isTop)),
     });
     return schema.propertyNames === undefined || !this.document.supports(DRAFT_6) ? result
-      : result.meet(restrictNames(this.compile(schema.propertyNames, base)));
+      : result.meet(restrictNames(this.compileWithin(schema.propertyNames, base)));
   }
 }
 

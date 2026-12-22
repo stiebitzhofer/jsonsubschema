@@ -78,6 +78,15 @@ test('references', () => {
       z: { $id: 'other.json', allOf: [{ $ref: '#/definitions/y' }], definitions: { y: { type: 'number' } } } } });
   check({ allOf: [{ $ref: '#x' }], definitions: { x: { $id: '#x', type: 'number' } } });
   check({ $id: 'urn:example:root', allOf: [{ $ref: '#/definitions/x' }], definitions: { x: { type: 'number' } } });
+  // Pointers are relative to the closest schema with an $id.
+  const embedded = {
+    $schema: DRAFT_7, $id: 'https://example.com/root.json', type: 'object',
+    properties: { x: { $id: 'x.json', type: 'array', items: { $ref: '#/definitions/y' }, definitions: { y: { type: 'number' } } } },
+    definitions: { y: { type: 'string' } },
+  };
+  const items = (type: string): object => ({ type: 'object', properties: { x: { type: 'array', items: { type } } } });
+  assert.ok(isEquivalent(embedded, items('number')));
+  assert.equal(explainSubschema(items('string'), embedded)[0].basePath, '/properties/x/definitions/y/type');
   // Since Draft 2019-09, keywords next to a reference are in effect.
   const anchor = { $schema: DRAFT_2019, $ref: '#x', maximum: 5, $defs: { x: { $anchor: 'x', type: 'number' } } };
   assert.ok(isSubschema({ $schema: DRAFT_2019, type: 'integer', maximum: 5 }, anchor));

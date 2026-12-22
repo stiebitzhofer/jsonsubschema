@@ -51,6 +51,29 @@ class TestReferences(unittest.TestCase):
         self.assertTrue(isEquivalent(
             declare(DRAFT_2019, **s), {**expected, "minProperties": 1}))
 
+    def test_within_embedded_document(self):
+        for draft, key, name in ((DRAFT_4, "id", "definitions"),
+                                 (DRAFT_7, "$id", "definitions"),
+                                 (DRAFT_2019, "$id", "$defs")):
+            ref = {"$ref": f"#/{name}/a~1b%20c"}
+            s = declare(draft, **{
+                key: "https://example.com/root.json", "type": "object",
+                "properties": {
+                    # The ids are not keywords here.
+                    "$id": ref, "id": ref,
+                    "x": {key: "x.json", "type": "array", "items": ref,
+                          name: {"a/b c": {"type": "number"}}},
+                    # This is only another name.
+                    "y": {key: "root.json", "allOf": [ref]}},
+                name: {"a/b c": {"type": "string"}}})
+            string = {"type": "string"}
+            with self.subTest(draft):
+                self.assertTrue(isEquivalent(s, {
+                    "type": "object", "properties": {
+                        "$id": string, "id": string, "y": string,
+                        "x": {"type": "array", "items": {"type": "number"}},
+                    }}))
+
     def test_recursive(self):
         s = declare(DRAFT_2019, properties={"x": {"$ref": "#"}})
         with self.assertRaises(UnsupportedRecursiveRef):

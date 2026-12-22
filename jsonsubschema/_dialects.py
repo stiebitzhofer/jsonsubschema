@@ -9,6 +9,7 @@ be rewritten are rejected, as ignoring them would lead to wrong results.
 
 import json
 import re
+from urllib.parse import quote, urldefrag, urljoin
 
 import jsonref
 import jsonschema
@@ -55,6 +56,56 @@ def get_declared_draft(schema):
     return int(match[1]) if match else None
 
 
+# Their values are not schemas, so they do not contain references.
+_NOT_SCHEMAS = {"enum", "const", "default", "examples"}
+# Within these, all keys are names instead of keywords.
+_HAVE_NAMES = {"properties", "patternProperties", "definitions", "$defs",
+               "dependencies", "dependentSchemas"}
+
+
+def localize_references(schema, draft):
+    ''' A subschema with an id is a document of its own, so pointers within it
+        are relative to it. Make them relative to the root instead. '''
+
+    def get_id(node):
+        if "$ref" in node and (draft is None or draft < DRAFT_2019):
+            # A reference makes its siblings ineffective.
+            return None
+        for key, is_known in (("$id", draft is None or draft >= DRAFT_6),
+                              ("id", draft is None or draft < DRAFT_6)):
+            if is_known and isinstance(node.get(key), str):
+                return node[key]
+        return None
+
+    def visit(node, pointer, base, document, has_names=False):
+        ''' The document is the pointer to the closest one. '''
+        if isinstance(node, list):
+            return [visit(v, f"{pointer}/{i}", base, document)
+                    for i, v in enumerate(node)]
+        if not isinstance(node, dict):
+            return node
+        if not has_names:
+            own = urldefrag(urljoin(base, get_id(node) or ""))[0]
+            if own != base:
+                base, document = own, pointer
+        ret = {}
+        for k, v in node.items():
+            if has_names:
+                is_schema, names = True, False
+            else:
+                is_schema, names = k not in _NOT_SCHEMAS, k in _HAVE_NAMES
+            if k == "$ref" and not has_names and isinstance(v, str) \
+                    and (v == "#" or v.startswith("#/")):
+                v = "#" + quote(document) + v[1:]
+            elif is_schema:
+                key = k.replace("~", "~0").replace("/", "~1")
+                v = visit(v, f"{pointer}/{key}", base, document, names)
+            ret[k] = v
+        return ret
+
+    return visit(schema, "", "https://root.invalid/", "")
+
+
 def load(schema):
     ''' Validate a schema according to its draft, and resolve its references.
         Returns a rewriter for its draft, and the parts of the schema, all of
@@ -64,6 +115,7 @@ def load(schema):
     if draft is not None and draft > DRAFT_2019:
         raise UnsupportedDraft(schema["$schema"])
     _VALIDATORS.get(draft, config.VALIDATOR).check_schema(schema)
+    schema = localize_references(schema, draft)
     rewriter = Rewriter(draft)
     if not isinstance(schema.get("$ref"), str):
         return rewriter, [jsonref.JsonRef.replace_refs(schema)]
