@@ -13,6 +13,7 @@ import jsonsubschema._utils as utils
 from jsonsubschema._checkers import (
     typeToConstructor,
     boolToConstructor,
+    JSONschema,
     JSONtop,
     JSONbot,
     negate,
@@ -43,6 +44,9 @@ def canonicalize_dict(d, outer_key=None):
     # not actually needed, but for testing
     # canonicalization to work properly;
     if d == {} or d == {"not": {}}:
+        return d
+    if isinstance(d, JSONschema):
+        # Already finished
         return d
 
     # Ignore (drop) any other validatoin keyword when there is a $ref
@@ -361,6 +365,8 @@ def simplify_schema_and_embed_checkers(s):
     ''' This function assumes the schema s is already canonicalized. 
         So it must be a dict '''
     #
+    if isinstance(s, JSONschema):
+        return s
     if s == {} or not definitions.Jkeywords.intersection(s.keys()):
         top = JSONtop()
         # top.update(s)
