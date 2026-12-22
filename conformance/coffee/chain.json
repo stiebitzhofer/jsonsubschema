@@ -169,6 +169,24 @@
       "reason": "only then is relevant"
     },
     {
+      "lhs": "12-juniper-undated-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": false,
+      "reason": "the root requires the format of the date"
+    },
+    {
+      "lhs": "12-juniper-undated-report.schema.json",
+      "rhs": "6-juniper-report.schema.json",
+      "isSubschema": false,
+      "reason": "the report requires the format of the date"
+    },
+    {
+      "lhs": "9-juniper-small-report.schema.json",
+      "rhs": "12-juniper-undated-report.schema.json",
+      "isSubschema": false,
+      "reason": "larger range of temperatures"
+    },
+    {
       "lhs": "2-harbour-lane-requirement.schema.json",
       "rhs": "3-juniper-requirement.schema.json",
       "isSubschema": false,

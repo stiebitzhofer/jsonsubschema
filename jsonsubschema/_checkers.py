@@ -10,6 +10,7 @@ import portion as I
 import jsonsubschema.config as config
 
 import jsonsubschema._constants as definitions
+import jsonsubschema._formats as formats
 import jsonsubschema._regex as regex
 import jsonsubschema._utils as utils
 from jsonsubschema._numeric import NumberSet, from_fraction, to_fraction
@@ -29,6 +30,8 @@ MAX_CASES = 200
 MAX_DEPENDENCIES = 6
 # Negating the schema of each item is limited to that many.
 MAX_NEGATED_ITEMS = 16
+# Alternatives of a union are disregarded if there are more formats than that.
+MAX_FORMATS = 8
 
 
 class UninhabitedMeta(type):
@@ -165,8 +168,9 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
                 except _UnsupportedCase:
                     continue
                 others = alternatives[:index] + alternatives[index + 1:]
-                cases = [rest.meet(j) for j in complement.anyOf
-                         if j.type == rest.type]
+                # The first case that is not covered decides.
+                cases = (rest.meet(j) for j in complement.anyOf
+                         if j.type == rest.type)
                 return all(is_bot(case) or all(
                     is_covered(j, others) for j in alternatives_of(case))
                     for case in cases)
@@ -297,6 +301,28 @@ class JSONTypeString(JSONschema):
         # None if there is no restriction.
         self.pattern = regex.from_json_pattern(s["pattern"]) \
             if "pattern" in s else None
+        # There can only be one format in a schema. Combinations are expressed
+        # by allOf, see from_formats.
+        required = [i["format"] for i in [s, *s.get("allOf", [])]
+                    if "format" in i]
+        excluded = [i["not"]["format"] for i in s.get("allOf", [])
+                    if "not" in i]
+        self.required_formats, self.excluded_formats = \
+            formats.simplify(required, excluded)
+
+    @property
+    def has_formats(self):
+        return bool(self.required_formats or self.excluded_formats)
+
+    @staticmethod
+    def from_formats(required, excluded):
+        ''' The keywords that express the given formats. '''
+        required, excluded = formats.simplify(required, excluded)
+        conjuncts = [{"format": i} for i in sorted(required)] \
+            + [{"not": {"format": i}} for i in sorted(excluded)]
+        if len(conjuncts) == 1 and required:
+            return conjuncts[0]
+        return {"allOf": conjuncts} if conjuncts else {}
 
     def _isUninhabited(self):
         return self.minLength > self.maxLength
@@ -310,7 +336,15 @@ class JSONTypeString(JSONschema):
 
         def _meetString(s1, s2):
             if s2.type == "string":
-                ret = {}
+                required = s1.required_formats | s2.required_formats
+                excluded = s1.excluded_formats | s2.excluded_formats
+                if not formats.is_consistent(required, excluded):
+                    return JSONbot()
+                ret = JSONTypeString.from_formats(required, excluded)
+                if ret and (s1.hasEnum() or s2.hasEnum()):
+                    if not s1.hasEnum():
+                        s1, s2 = s2, s1
+                    return s1.restrict_enum(s2, ret)
                 mn = max(s1.minLength, s2.minLength)
                 if mn > 0:
                     ret["minLength"] = mn
@@ -329,7 +363,7 @@ class JSONTypeString(JSONschema):
         return super().meet_handle_rhs(s, _meetString)
 
     def _merge(self, s):
-        if s.type != "string":
+        if s.type != "string" or self.has_formats or s.has_formats:
             return None
         if self.pattern is None and s.pattern is None:
             if self.minLength - 1 > s.maxLength \
@@ -356,6 +390,52 @@ class JSONTypeString(JSONschema):
             ret["enum"] = sorted({*self.enum, *s.enum})
         return JSONTypeString(ret)
 
+    def accepts(self, value, required=(), excluded=()):
+        ''' Whether a value is valid, or None if this is unknown. It is known
+            to have the required formats, but not the excluded ones. '''
+        length_and_pattern = {
+            k: self[k] for k in ("minLength", "maxLength", "pattern")
+            if k in self}
+        if not utils.get_valid_enum_vals([value], length_and_pattern):
+            return False
+        ret = True
+        for name in {*self.required_formats, *self.excluded_formats}:
+            if any(formats.includes(name, i) for i in required):
+                has_format = True
+            elif any(formats.includes(i, name) for i in excluded) \
+                    or any(formats.are_disjoint(i, name) for i in required):
+                has_format = False
+            else:
+                has_format = formats.has_format(value, name)
+            if has_format is None:
+                ret = None
+            elif has_format != (name in self.required_formats):
+                return False
+        return ret
+
+    def restrict_enum(self, s, all_formats):
+        ''' The values of the enum that are valid according to s. The given
+            keywords express the formats of both. '''
+        results = {i: s.accepts(
+            i, self.required_formats, self.excluded_formats)
+            for i in self.enum}
+        values = [i for i in self.enum if results[i] is not False]
+        if not values:
+            return JSONbot()
+        ret = {"enum": values, "pattern": regex.literals(values)}
+        if self.has_formats or None in results.values():
+            ret.update(all_formats)
+        return JSONTypeString(ret)
+
+    def subtype_enum(self, s):
+        if not self.hasEnum():
+            return True
+        others = [i for i in (s.anyOf if s.type == "anyOf" else [s])
+                  if i.type == "string"]
+        return all(any(i.accepts(
+            value, self.required_formats, self.excluded_formats)
+            for i in others) for value in self.enum)
+
     def _isSubtype(self, s):
         if self.hasEnum():
             # Already checked by isSubtype.
@@ -364,21 +444,45 @@ class JSONTypeString(JSONschema):
         # Several alternatives can cover the strings together.
         others = [i for i in (s.anyOf if s.type == "anyOf" else [s])
                   if i.type == "string"]
-        if any(self.interval in i.interval
-               and (i.pattern is None or i.pattern == self.pattern)
-               for i in others):
-            return True
-        if not others:
-            return False
+        unsupported = None
+        for active in self._cases_by_format(others):
+            if any(self.interval in i.interval
+                   and (i.pattern is None or i.pattern == self.pattern)
+                   for i in active):
+                continue
+            if not active:
+                return False
 
-        translated = [i for i in others
-                      if not isinstance(i.pattern, regex.OpaqueRegex)]
-        if self._is_covered_by(translated):
-            return True
-        if len(translated) < len(others):
-            raise UnsupportedRegex(next(
-                i.pattern.pattern for i in others if i not in translated))
-        return False
+            translated = [i for i in active
+                          if not isinstance(i.pattern, regex.OpaqueRegex)]
+            if self._is_covered_by(translated):
+                continue
+            if len(translated) == len(active):
+                return False
+            unsupported = next(
+                i.pattern.pattern for i in active if i not in translated)
+        if unsupported is not None:
+            raise UnsupportedRegex(unsupported)
+        return True
+
+    def _cases_by_format(self, others):
+        ''' The alternatives whose formats comply, for each combination of
+            formats that strings of this schema can have. '''
+        names, considered = set(), []
+        for i in others:
+            required = names | {*i.required_formats, *i.excluded_formats}
+            if len(required) <= MAX_FORMATS:
+                names = required
+                considered.append(i)
+        names = sorted(names)
+        for has_format in itertools.product((True, False), repeat=len(names)):
+            required = {i for i, j in zip(names, has_format) if j}
+            excluded = {i for i, j in zip(names, has_format) if not j}
+            if formats.is_consistent(required | self.required_formats,
+                                     excluded | self.excluded_formats):
+                yield [i for i in considered
+                       if i.required_formats <= required
+                       and i.excluded_formats <= excluded]
 
     def _is_covered_by(self, others):
         # Between any two adjacent bounds, only the patterns matter.
@@ -414,6 +518,11 @@ class JSONTypeString(JSONschema):
             if not regex.is_empty(pattern):
                 negated.append(JSONTypeString(
                     {"pattern": regex.to_json_pattern(pattern)}))
+        for i in sorted(s.required_formats):
+            negated.append(JSONTypeString(
+                JSONTypeString.from_formats([], [i])))
+        for i in sorted(s.excluded_formats):
+            negated.append(JSONTypeString({"format": i}))
 
         return JSONanyOfFactory({"anyOf": negated})
 
@@ -754,6 +863,18 @@ class JSONTypeArray(JSONschema):
 
         return _isArraySubtype(self, s)
 
+    def relax(self, s):
+        if s.type != "array":
+            return self
+        count = len(self.first_items)
+        ret = {k: v for k, v in self.items() if k != "additionalItems"}
+        ret["items"] = [self.item_at(i).relax(s.item_at(i))
+                        for i in range(count)]
+        others = [*s.first_items[count:], s.other_items]
+        if not all(i.isSubtype(self.other_items) for i in others):
+            ret["additionalItems"] = self.other_items
+        return JSONTypeArray(ret)
+
     @staticmethod
     def neg(s):
         s = JSONTypeArray(s)
@@ -830,6 +951,14 @@ class JSONTypeObject(JSONschema):
         return self.meet(JSONTypeObject({"properties": {key: JSONbot()}}))
 
     def relax(self, s):
+        if s.type != "object":
+            return self
+        ret = {**self, "properties": {
+            k: v.relax(s.schema_for_key(k))
+            for k, v in self.properties.items()}}
+        return JSONTypeObject(ret).relax_other_keys(s)
+
+    def relax_other_keys(self, s):
         if not self.patternProperties and is_top(self.additionalProperties):
             return self
         names = [*self.properties,
@@ -1210,6 +1339,20 @@ def negate(s):
     if s.type == "anyOf":
         return JSONallOfFactory({"allOf": [negate(i) for i in s.anyOf]})
     return typeToConstructor[s.type].neg(s)
+
+
+def subtract(s1, s2):
+    ''' What remains of s1 without s2. Unlike the meet with the complement of
+        s2, this only negates what is relevant. '''
+    rest = [s1]
+    if is_top(s1) and not is_bot(s2):
+        rest = get_default_types_except()
+    for other in get_default_types_except() if is_top(s2) \
+            else alternatives_of(s2):
+        rest = [j for i in rest for j in alternatives_of(i)]
+        rest = [i if is_bot(i.meet(other))
+                else i.meet(negate(other.relax(i))) for i in rest]
+    return JSONanyOfFactory({"anyOf": rest})
 
 
 def get_default_types_except(*args):

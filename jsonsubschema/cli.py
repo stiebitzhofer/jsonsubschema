@@ -7,6 +7,7 @@ import argparse
 
 from jsonsubschema._utils import load_json_file
 from jsonsubschema.api import isSubschema
+from jsonsubschema.config import set_ignore_format
 
 
 def main():
@@ -15,8 +16,10 @@ def main():
     parser = argparse.ArgumentParser(description='CLI for ssonsubschema tool which checks whether a LHS JSON schema is a subschema (<:) of another RHS JSON schema.')
     parser.add_argument('LHS', metavar='lhs', type=str, help='Path to the JSON file which has the LHS JSON schema')
     parser.add_argument('RHS', metavar='rhs', type=str, help='Path to the JSON file which has the RHS JSON schema')
+    parser.add_argument('--ignore-format', action='store_true', help='Treat format as an annotation that does not restrict strings')
 
     args = parser.parse_args()
+    set_ignore_format(args.ignore_format)
     s1_file_path = args.LHS
     s2_file_path = args.RHS
 

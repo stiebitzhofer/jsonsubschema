@@ -1,6 +1,6 @@
 # Coffee batches
 
-Synthetic test data: eleven Draft 2019-09 schemas about roasting coffee, with the
+Synthetic test data: twelve Draft 2019-09 schemas about roasting coffee, with the
 expected results of comparing them, and documents to validate. All companies, codes,
 and values are invented.
 
@@ -9,7 +9,7 @@ and values are invented.
 | 1 | The common root: a closed object with many references into `$defs` |
 | 2 to 5 | Requirements of four buyers, which narrow the root |
 | 6 to 8 | Reports about roasted batches, which narrow the root as well |
-| 9 to 11 | Variants of report 6 |
+| 9 to 12 | Variants of report 6 |
 
 They differ in the way they state that a permitted value depends on another one:
 
@@ -22,6 +22,7 @@ They differ in the way they state that a permitted value depends on another one:
 | 7 | `anyOf` with a constant in each alternative |
 | 9, 10 | `$ref` with sibling keywords; only 10 includes the shared boundary |
 | 11 | `if`/`then`/`else` |
+| 12 | A date without its `format` |
 
 `chain.json` lists the expected results:
 
@@ -29,4 +30,4 @@ They differ in the way they state that a permitted value depends on another one:
 * `documents`: whether a document is valid according to a schema. The invalid ones satisfy both
   alternatives of `oneOf`, none of `anyOf`, and all but one module of `allOf`, respectively.
 
-The data does not depend on the implementation language.
+Formats are assumed to restrict strings. The data does not depend on the implementation language.

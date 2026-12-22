@@ -9,7 +9,6 @@ import warnings
 from jsonschema.exceptions import SchemaError
 
 from jsonsubschema import isSubschema, isEquivalent, set_debug
-from jsonsubschema.exceptions import UnsupportedNegatedObject
 
 
 class TestPaperExamples(unittest.TestCase):
@@ -245,7 +244,41 @@ class TestUnionsOfComposites(unittest.TestCase):
             s, {"anyOf": [closed(["a"], 1, 4), closed(["b"], 2.5, 3)]}))
         self.assertTrue(isSubschema(
             s, {"anyOf": [closed(["a", "b"], 2, 2.5), closed(["a", "b"], 2.5, 3)]}))
-        # Overlapping alternatives would have to be negated.
-        with self.assertRaises(UnsupportedNegatedObject):
-            isSubschema(s, {"oneOf": [closed(["a", "b"], 2, 2.5),
-                                      closed(["a", "b"], 2.5, 3)]})
+        # Both alternatives of oneOf include 2.5.
+        s2 = {"oneOf": [closed(["a", "b"], 2, 2.5), closed(["a", "b"], 2.5, 3)]}
+        self.assertFalse(isSubschema(s, s2))
+        self.assertTrue(isSubschema(closed(["a"], 2.6, 3), s2))
+
+    def test_exclusive_alternatives(self):
+        def result(kind, **value):
+            return {"type": "object", "required": ["kind", "value"],
+                    "properties": {"kind": {"enum": [kind]}, "value": value,
+                                   "notes": {"type": "array",
+                                             "items": {"type": "string"}}},
+                    "additionalProperties": False}
+        s = {"oneOf": [result("number", type="number"),
+                       result("flag", type="boolean"),
+                       result("text", type="string", pattern="^[a-z]+$")]}
+        self.assertTrue(isEquivalent(s, {"anyOf": s["oneOf"]}))
+        self.assertTrue(isSubschema(
+            result("number", type="number", minimum=580), s))
+        self.assertFalse(isSubschema(result("number", type="boolean"), s))
+
+    def test_overlapping_lists(self):
+        s = {"oneOf": [{"type": "array", "items": {"type": "integer"},
+                        "maxItems": 2}, {"type": "array", "maxItems": 1}]}
+        self.assertTrue(isSubschema(
+            {"type": "array", "items": {"type": "integer"},
+             "minItems": 2, "maxItems": 2}, s))
+        self.assertFalse(isSubschema(
+            {"type": "array", "items": {"type": "integer"}, "maxItems": 1}, s))
+
+    def test_long_values(self):
+        # Negating long strings used to take a minute.
+        def link(name):
+            return {"type": "object", "additionalProperties": False,
+                    "properties": {"to": {"enum": [
+                        "https://example.org/a/rather/long/path/to/" + name]}}}
+        s = {"anyOf": [link("one"), link("two")]}
+        self.assertTrue(isSubschema(link("one"), s))
+        self.assertFalse(isSubschema({"type": "object"}, s))

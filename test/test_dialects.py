@@ -7,7 +7,7 @@ import unittest
 import jsonschema
 
 from jsonsubschema import isEquivalent, isSubschema
-from jsonsubschema.exceptions import (UnsupportedKeyword,
+from jsonsubschema.exceptions import (UnsupportedDraft, UnsupportedKeyword,
                                       UnsupportedRecursiveRef)
 
 DRAFT_4 = "http://json-schema.org/draft-04/schema#"
@@ -30,7 +30,6 @@ class TestReferences(unittest.TestCase):
     def test_siblings(self):
         expected = {"properties": {"x": {"type": "integer", "minimum": 5}}}
         self.assertTrue(isEquivalent(self.with_sibling(DRAFT_2019), expected))
-        self.assertTrue(isEquivalent(self.with_sibling(DRAFT_2020), expected))
 
     def test_ignored_siblings(self):
         expected = {"properties": {"x": {"type": "integer"}}}
@@ -41,6 +40,16 @@ class TestReferences(unittest.TestCase):
         s = declare(DRAFT_2019, **{"$ref": "#/$defs/a"},
                     **{"$defs": {"a": {"type": "string"}, "unused": {"contains": {}}}})
         self.assertTrue(isEquivalent(s, {"type": "string"}))
+
+    def test_root(self):
+        s = {"$ref": "#/definitions/a", "minProperties": 1, "definitions": {
+            "a": {"type": "object", "properties": {"x": {"$ref": "#/definitions/b"}}},
+            "b": {"type": "string"}}}
+        expected = {"type": "object", "properties": {"x": {"type": "string"}}}
+        self.assertTrue(isEquivalent(declare(DRAFT_7, **s), expected))
+        self.assertTrue(isEquivalent(s, expected))
+        self.assertTrue(isEquivalent(
+            declare(DRAFT_2019, **s), {**expected, "minProperties": 1}))
 
     def test_recursive(self):
         s = declare(DRAFT_2019, properties={"x": {"$ref": "#"}})
@@ -74,6 +83,24 @@ class TestConditions(unittest.TestCase):
     def test_unknown_to_draft_6(self):
         s = declare(DRAFT_6, **{"if": {}, "then": False})
         self.assertTrue(isEquivalent(s, {}))
+
+    def test_dependent_key(self):
+        s = declare(DRAFT_2019, **{
+            "type": "object", "required": ["kind"], "additionalProperties": False,
+            "properties": {"kind": {"enum": ["a", "b", "other"]},
+                           "custom": {"type": "string"}},
+            "if": {"properties": {"custom": True}, "required": ["custom"]},
+            "then": {"properties": {"kind": {"const": "other"}}}})
+
+        def narrowed(kind, **custom):
+            return {"type": "object", "required": ["kind"],
+                    "properties": {"kind": {"enum": [kind]}, **custom},
+                    "additionalProperties": False}
+        custom = {"custom": {"type": "string"}}
+        self.assertTrue(isEquivalent(s, s))
+        self.assertTrue(isSubschema(narrowed("a"), s))
+        self.assertTrue(isSubschema(narrowed("other", **custom), s))
+        self.assertFalse(isSubschema(narrowed("a", **custom), s))
 
     def test_dependent_value(self):
         def at_least(value):
@@ -114,6 +141,14 @@ class TestKeywords(unittest.TestCase):
         s = declare(DRAFT_6, type="integer", minimum=5, exclusiveMinimum=5)
         self.assertTrue(isEquivalent(s, {"type": "integer", "minimum": 6}))
 
+    def test_open_ended_bounds(self):
+        for kind in ("number", "integer"):
+            positive = declare(DRAFT_2019, type=kind, exclusiveMinimum=0)
+            for limit, expected in ((10, True), (0, False)):
+                with self.subTest(type=kind, limit=limit):
+                    self.assertIs(isSubschema(
+                        {"type": kind, "minimum": limit}, positive), expected)
+
     def test_validated_by_declared_draft(self):
         with self.assertRaises(jsonschema.SchemaError):
             isSubschema(declare(DRAFT_4, exclusiveMinimum=1), {})
@@ -136,12 +171,14 @@ class TestKeywords(unittest.TestCase):
         self.assertTrue(isSubschema(declare(DRAFT_7, **s), s))
         self.assertFalse(isSubschema(declare(DRAFT_2019, **s), s))
 
-    def test_prefix_items(self):
-        s = declare(DRAFT_2020, type="array",
-                    prefixItems=[{"type": "string"}], items=False)
-        self.assertTrue(isEquivalent(s, {
-            "type": "array", "items": [{"type": "string"}],
-            "additionalItems": False}))
+    def test_unsupported_draft(self):
+        with self.assertRaises(UnsupportedDraft):
+            isSubschema({}, declare(DRAFT_2020))
+
+    def test_later_keywords(self):
+        # Unknown keywords are ignored.
+        s = declare(DRAFT_2019, prefixItems=[{"type": "string"}])
+        self.assertTrue(isEquivalent(s, {}))
 
     def test_unsupported(self):
         for schema in (declare(DRAFT_6, contains={"type": "string"}),
@@ -155,6 +192,6 @@ class TestKeywords(unittest.TestCase):
                     isSubschema({}, schema)
 
     def test_annotations(self):
-        s = declare(DRAFT_2019, type="string", format="date",
+        s = declare(DRAFT_2019, type="string",
                     examples=["2031-01-01"], **{"$comment": "a"})
         self.assertTrue(isEquivalent(s, {"type": "string"}))

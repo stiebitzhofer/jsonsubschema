@@ -13,15 +13,14 @@ import jsonref
 import jsonschema
 
 import jsonsubschema.config as config
-from jsonsubschema.exceptions import UnsupportedKeyword
+from jsonsubschema.exceptions import UnsupportedDraft, UnsupportedKeyword
 
-DRAFT_4, DRAFT_6, DRAFT_7, DRAFT_2019, DRAFT_2020 = 4, 6, 7, 2019, 2020
+DRAFT_4, DRAFT_6, DRAFT_7, DRAFT_2019 = 4, 6, 7, 2019
 
 _VALIDATORS = {
     DRAFT_6: jsonschema.Draft6Validator,
     DRAFT_7: jsonschema.Draft7Validator,
     DRAFT_2019: jsonschema.Draft201909Validator,
-    DRAFT_2020: jsonschema.Draft202012Validator,
 }
 
 # The drafts that introduced keywords we do not support.
@@ -31,8 +30,10 @@ _UNSUPPORTED = {
     "unevaluatedItems": DRAFT_2019,
     "unevaluatedProperties": DRAFT_2019,
     "$recursiveRef": DRAFT_2019,
-    "$dynamicRef": DRAFT_2020,
 }
+# Keywords of later drafts. They are unknown to the supported ones, but if there
+# is no declared draft, they are probably used on purpose.
+_LATER = {"prefixItems", "$dynamicRef"}
 
 _TOP = {}
 _BOT = {"not": {}}
@@ -51,14 +52,33 @@ def to_draft4(schema):
         equivalent one without references that is suitable for Draft 4. '''
 
     draft = get_declared_draft(schema)
+    if draft is not None and draft > DRAFT_2019:
+        raise UnsupportedDraft(schema["$schema"])
     _VALIDATORS.get(draft, config.VALIDATOR).check_schema(schema)
-    return _Rewriter(draft).rewrite(jsonref.JsonRef.replace_refs(schema))
+    rewriter = _Rewriter(draft)
+    if not isinstance(schema.get("$ref"), str):
+        return rewriter.rewrite(jsonref.JsonRef.replace_refs(schema))
+
+    # Move a reference at the root one level down. Otherwise, jsonref resolves
+    # all others relative to its target instead of the document.
+    schema = dict(schema)
+    reference = {"$ref": schema.pop("$ref")}
+    schema["allOf"] = [*schema.get("allOf", []), reference]
+    schema = jsonref.JsonRef.replace_refs(schema)
+    if not rewriter.respects_siblings:
+        schema = schema["allOf"][-1]
+    return rewriter.rewrite(schema)
 
 
 class _Rewriter:
 
     def __init__(self, draft):
         self.draft = draft
+
+    @property
+    def respects_siblings(self):
+        ''' Whether keywords next to a reference are in effect. '''
+        return self.draft is not None and self.draft >= DRAFT_2019
 
     def supports(self, draft):
         ''' Whether keywords of the given draft are in effect. Without a
@@ -70,8 +90,7 @@ class _Rewriter:
             target = self.rewrite(schema.__subject__)
             siblings = {k: v for k, v in schema.__reference__.items()
                         if k != "$ref"}
-            # Earlier drafts ignore everything next to a reference.
-            if self.draft is None or self.draft < DRAFT_2019:
+            if not self.respects_siblings:
                 return target
             siblings = self.rewrite(siblings)
             return {"allOf": [target, siblings]} if siblings else target
@@ -91,6 +110,12 @@ class _Rewriter:
                     # contains requires an item, even if anything matches.
                     continue
                 raise UnsupportedKeyword(k)
+            if k in _LATER:
+                if self.draft is None:
+                    raise UnsupportedKeyword(k)
+                continue
+            if k == "format" and config.IGNORE_FORMAT:
+                continue
 
             if k in ("allOf", "anyOf", "oneOf"):
                 ret[k] = [self.rewrite(i) for i in v]
@@ -119,7 +144,7 @@ class _Rewriter:
             elif k == "required":
                 if v:
                     ret[k] = v
-            elif k not in ("items", "additionalItems", "prefixItems",
+            elif k not in ("items", "additionalItems",
                            "if", "then", "else"):
                 ret[k] = v
 
@@ -152,13 +177,6 @@ class _Rewriter:
 
     def add_items(self, ret, schema):
         first, others = schema.get("items"), schema.get("additionalItems")
-        if self.draft == DRAFT_2020:
-            first, others = schema.get("prefixItems"), schema.get("items")
-            if first is None:
-                first = others
-        elif "prefixItems" in schema and self.draft is None:
-            raise UnsupportedKeyword("prefixItems")
-
         if isinstance(first, list):
             if first:
                 ret["items"] = [self.rewrite(i) for i in first]

@@ -289,7 +289,7 @@ class TestObjectSubtype(unittest.TestCase):
                 "gender": {"type": "string", "maxLength": 1, "enum": ["F", "M"]}
             },
             "patternProperties": {
-                "^emai(l|k)$": {"type": "string"}
+                "^emai(l|k)$": {"type": "string", "format": "email"}
             },
             "required": ["name"]
         }
@@ -317,7 +317,7 @@ class TestObjectSubtype(unittest.TestCase):
                 "gender": {"type": "string", "maxLength": 1, "enum": ["F", "M"]}
             },
             "patternProperties": {
-                "^emai(l|k)$": {"type": "string"}
+                "^emai(l|k)$": {"type": "string", "format": "email"}
             }
         }
         with self.subTest():
@@ -344,7 +344,7 @@ class TestObjectSubtype(unittest.TestCase):
                 "gender": {"type": "string", "maxLength": 1, "enum": ["F", "M"]}
             },
             "patternProperties": {
-                "emai": {"type": "string"}
+                "emai": {"type": "string", "format": "email"}
             }
         }
         with self.subTest():
@@ -371,7 +371,7 @@ class TestObjectSubtype(unittest.TestCase):
                 "gender": {"type": "string", "maxLength": 1, "enum": ["F", "M"]}
             },
             "patternProperties": {
-                "emai": {"type": "string", "minLength": 10}
+                "emai": {"type": "string", "format": "email", "minLength": 10}
             }
         }
         with self.subTest():
