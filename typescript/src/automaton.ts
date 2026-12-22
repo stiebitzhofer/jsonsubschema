@@ -131,6 +131,16 @@ export class Automaton {
     }), 1);
   }
 
+  /** The automaton that accepts all strings with a length within the limits. */
+  static lengths(shortest: number, longest: number): Automaton {
+    // Each state counts the characters. The last one stands for any further
+    // number of them.
+    const last = longest === Infinity ? shortest : longest + 1;
+    if (last > MAX_STATES) throw new AutomatonTooLargeError();
+    return Automaton.minimize(Array.from({ length: last + 1 }, (_, i) => (
+      { starts: [0], targets: [Math.min(i + 1, last)], accepting: i >= shortest && i <= longest })));
+  }
+
   /** Merge states that accept the same, and drop unreachable ones. */
   static minimize(states: readonly State[], initial = 0): Automaton {
     // Start with the distances to the closest accepting and rejecting states.

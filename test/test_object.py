@@ -6,7 +6,7 @@ Created on July 25, 2019
 import copy
 import unittest
 
-from jsonsubschema import isSubschema
+from jsonsubschema import isEquivalent, isSubschema
 
 
 class TestObjectSubtype(unittest.TestCase):
@@ -727,3 +727,64 @@ class TestObjectKeys(unittest.TestCase):
         for variant in variants:
             self.check(variant, {"oneOf": variants}, True)
         self.check({"type": "object"}, {"oneOf": variants}, False)
+
+
+class TestPropertyNames(unittest.TestCase):
+
+    def check(self, names, other, **more):
+        s1 = {"type": "object", "propertyNames": names, **more}
+        with self.subTest(s1=s1, s2=other):
+            self.assertTrue(isEquivalent(s1, {"type": "object", **other}))
+
+    def test_enum(self):
+        self.check({"enum": ["a", "b", 1]}, {
+            "properties": {"a": {}, "b": {}}, "additionalProperties": False})
+        self.check({"const": "a"}, {
+            "properties": {"a": {"type": "null"}},
+            "additionalProperties": False},
+            additionalProperties={"type": "null"})
+
+    def test_pattern(self):
+        self.check({"pattern": "^a"}, {
+            "patternProperties": {"^a": {}}, "additionalProperties": False})
+        self.check({"not": {"pattern": "^a"}},
+                   {"patternProperties": {"^a": {"not": {}}}})
+
+    def test_length(self):
+        self.check({"minLength": 2, "maxLength": 3},
+                   {"patternProperties": {"^(.{0,1}|.{4,})$": {"not": {}}}})
+
+    def test_union(self):
+        self.check({"anyOf": [{"maxLength": 1}, {"minLength": 3}]},
+                   {"patternProperties": {"^..$": {"not": {}}}})
+
+    def test_trivial(self):
+        for names in (True, {}, {"type": "string"}, {"minimum": 3}):
+            self.check(names, {})
+        for names in (False, {"type": "integer"}):
+            self.check(names, {"maxProperties": 0})
+
+    def test_required(self):
+        s = {"type": "object", "propertyNames": {"maxLength": 3},
+             "required": ["size"]}
+        self.assertTrue(isSubschema(s, {"not": {}}))
+
+    def test_all_types(self):
+        self.assertTrue(isSubschema(
+            {"type": "string"}, {"propertyNames": {"maxLength": 3}}))
+
+    def test_long(self):
+        s1, s2 = ({"type": "object", "propertyNames": {"maxLength": i}}
+                  for i in (63, 64))
+        self.assertTrue(isSubschema(s1, s2))
+        self.assertFalse(isSubschema(s2, s1))
+
+    def test_forbidden_names_remain_forbidden(self):
+        names = {"propertyNames": {"maxLength": 3}}
+        parts = [names, {"additionalProperties": {"type": "integer"}},
+                 {"patternProperties": {"^.{4}": {"type": "integer"},
+                                        "^b": {}}}]
+        for i in range(3):
+            self.assertTrue(isSubschema(
+                {"type": "object", "allOf": parts[i:] + parts[:i]},
+                {"type": "object", **names}))

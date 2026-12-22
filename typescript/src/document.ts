@@ -15,8 +15,12 @@ export const DRAFT_6 = 6;
 export const DRAFT_7 = 7;
 export const DRAFT_2019 = 2019;
 
+/** Keeps a reference in the schema with its siblings, as these may refer to
+ *  what its target evaluates. */
+export const REFERENCE = Symbol('reference');
+
 /** A JSON object with keywords. */
-export type Keywords = Record<string, unknown>;
+export type Keywords = Record<string, unknown> & { [REFERENCE]?: string };
 
 /** A schema within a document. */
 export interface Located {
@@ -32,6 +36,13 @@ const ROOT = 'https://root.invalid/';
 const NOT_SCHEMAS = new Set(['enum', 'const', 'default', 'examples']);
 /** Within these, all keys are names instead of keywords. */
 const HAS_NAMES = /\/(properties|patternProperties|definitions|\$defs|dependencies|dependentSchemas)$/;
+
+/** Split a schema into a reference, if any, and the keywords next to it. */
+export function splitReference(schema: Keywords): { ref?: string; siblings: Keywords } {
+  if (typeof schema.$ref !== 'string') return { siblings: schema };
+  const { $ref, ...siblings } = schema;
+  return { ref: $ref, siblings: { ...siblings, [REFERENCE]: $ref } };
+}
 
 export function join(pointer: string, ...keys: (string | number)[]): string {
   return pointer + keys.map((i) => `/${String(i).replace(/~/g, '~0').replace(/\//g, '~1')}`).join('');
@@ -116,7 +127,8 @@ export class SchemaDocument {
     return (this.draft === null || this.draft < DRAFT_6) && typeof schema.id === 'string' ? schema.id : null;
   }
 
-  private baseOf(schema: unknown, base: string): string {
+  /** The URI that references within a schema are relative to. */
+  baseOf(schema: unknown, base: string): string {
     const id = this.idOf(schema);
     return id === null || id.startsWith('#') ? base : (resolve(id, base) ?? base).replace(/#.*$/, '');
   }

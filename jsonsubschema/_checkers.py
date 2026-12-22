@@ -18,6 +18,7 @@ from jsonsubschema._numeric import NumberSet, from_fraction, to_fraction
 from jsonsubschema._utils import print_db
 from jsonsubschema.exceptions import (
     _UnsupportedCase,
+    UnsupportedKeyword,
     UnsupportedNegatedArray,
     UnsupportedNegatedNumber,
     UnsupportedNegatedObject,
@@ -806,8 +807,85 @@ class JSONTypeArray(JSONschema):
         else:
             self.first_items = []
             self.other_items = to_checker(items)
+        # Triples of a schema, and how many items at least and at most comply
+        # with it. Like formats, several of them are expressed by allOf.
+        self.contains = [
+            (to_checker(i["contains"]), i.get("minContains", 1),
+             i.get("maxContains", I.inf))
+            for i in [s, *s.get("allOf", [])] if "contains" in i]
+
+    @staticmethod
+    def from_contains(contains):
+        ''' The keywords that express the given constraints. '''
+        conjuncts = []
+        for schema, mn, mx in contains:
+            i = {"contains": schema}
+            if mn != 1:
+                i["minContains"] = mn
+            if mx != I.inf:
+                i["maxContains"] = mx
+            conjuncts.append(i)
+        if len(conjuncts) == 1:
+            return conjuncts[0]
+        return {"allOf": conjuncts} if conjuncts else {}
+
+    def simplify_contains(self):
+        ''' Express them by other keywords if possible, and merge the ones for
+            the same schema. '''
+        contains = []
+        for schema, mn, mx in self.contains:
+            if is_top(schema):
+                self.minItems = max(self.minItems, mn)
+                self.maxItems = min(self.maxItems, mx)
+                continue
+            if mx == 0 and mn == 0:
+                try:
+                    others = negate(schema)
+                except _UnsupportedCase:
+                    pass
+                else:
+                    self.first_items = [i.meet(others)
+                                        for i in self.first_items]
+                    self.other_items = self.other_items.meet(others)
+                    continue
+            for i, (other, mn2, mx2) in enumerate(contains):
+                if schema == other:
+                    contains[i] = (schema, max(mn, mn2), min(mx, mx2))
+                    break
+            else:
+                contains.append((schema, mn, mx))
+        self.contains = [i for i in contains if i[1] > 0 or i[2] != I.inf]
+
+    def count_items(self, end, predicate):
+        ''' How many of the items before the given end satisfy a predicate on
+            their schemas. '''
+        first = self.first_items[:end] if end != I.inf else self.first_items
+        count = sum(map(predicate, first))
+        if end > len(first) and predicate(self.other_items):
+            if end == I.inf:
+                return I.inf
+            count += end - len(first)
+        return count
+
+    def is_contradictory(self, schema, mn, mx):
+        ''' Whether arrays cannot contain that many items. '''
+        if mn > mx:
+            return True
+        try:
+            return self.count_items(
+                self.maxItems, lambda i: not is_bot(i.meet(schema))) < mn \
+                or mx != I.inf and self.count_items(
+                    self.minItems, lambda i: i.isSubtype(schema)) > mx \
+                or any(mn > i[2] and schema.isSubtype(i[0])
+                       for i in self.contains)
+        except _UnsupportedCase:
+            return False
 
     def updateInternalState(self):
+        self.simplify_contains()
+        # What contains requires is not relevant for the negation.
+        self.declared_min_items = self.minItems
+        self.minItems = max([self.minItems, *(i[1] for i in self.contains)])
         # Arrays must end before the first impossible item.
         for i in range(len(self.first_items) + 1):
             if is_bot(self.item_at(i)):
@@ -816,13 +894,15 @@ class JSONTypeArray(JSONschema):
         # A single item is always unique.
         self.uniqueItems = self.uniqueItems and self.maxItems > 1
         self.interval = I.closed(self.minItems, self.maxItems)
+        self.uninhabited = self.minItems > self.maxItems \
+            or any(self.is_contradictory(*i) for i in self.contains)
 
     def item_at(self, i):
         return self.first_items[i] if i < len(self.first_items) \
             else self.other_items
 
     def _isUninhabited(self):
-        return self.minItems > self.maxItems
+        return self.uninhabited
 
     def _meet(self, s):
 
@@ -830,8 +910,8 @@ class JSONTypeArray(JSONschema):
             if s2.type != "array":
                 return JSONbot()
 
-            ret = {}
-            mn = max(s1.minItems, s2.minItems)
+            ret = JSONTypeArray.from_contains([*s1.contains, *s2.contains])
+            mn = max(s1.declared_min_items, s2.declared_min_items)
             mx = min(s1.maxItems, s2.maxItems)
             if s1.uniqueItems or s2.uniqueItems:
                 ret["uniqueItems"] = True
@@ -877,12 +957,31 @@ class JSONTypeArray(JSONschema):
             if s2.uniqueItems and not s1.uniqueItems and s1.maxItems > 1:
                 print_db("array__unique")
                 return False
+            if not all(s1.is_containing(*i) for i in s2.contains):
+                print_db("array__contains")
+                return False
             # One more, to also compare the schemas of all other items.
             positions = max(len(s1.first_items), len(s2.first_items)) + 1
             return all(s1.item_at(i).isSubtype(s2.item_at(i))
                        for i in range(positions) if i < s1.maxItems)
 
         return _isArraySubtype(self, s)
+
+    def is_containing(self, schema, mn, mx):
+        ''' Whether the number of items that comply with the schema is known to
+            be within the limits. '''
+        # An item that has to exist also complies with one of these.
+        possible = JSONanyOfFactory({"anyOf": [
+            *self.first_items, self.other_items]})
+        return (any(i[1] >= mn and i[0].meet(possible).isSubtype(schema)
+                    for i in self.contains)
+                or self.count_items(
+                    self.minItems, lambda i: i.isSubtype(schema)) >= mn) \
+            and (mx == I.inf
+                 or any(i[2] <= mx and schema.meet(possible).isSubtype(i[0])
+                        for i in self.contains)
+                 or self.count_items(self.maxItems, lambda i: not is_bot(
+                     i.meet(schema))) <= mx)
 
     def relax(self, s):
         if s.type != "array":
@@ -908,8 +1007,9 @@ class JSONTypeArray(JSONschema):
             raise UnsupportedNegatedArray(schema=s)
 
         negated = get_default_types_except("array")
-        if s.minItems > 0:
-            negated.append(JSONTypeArray({"maxItems": s.minItems - 1}))
+        if s.declared_min_items > 0:
+            negated.append(
+                JSONTypeArray({"maxItems": s.declared_min_items - 1}))
         if s.maxItems != I.inf:
             negated.append(JSONTypeArray({"minItems": s.maxItems + 1}))
         for i in range(min(count, s.maxItems)):
@@ -917,6 +1017,13 @@ class JSONTypeArray(JSONschema):
                 negated.append(JSONTypeArray({
                     "items": [JSONtop()] * i + [negate(s.item_at(i))],
                     "minItems": i + 1}))
+        for schema, mn, mx in s.contains:
+            if mn > 0:
+                negated.append(JSONTypeArray(JSONTypeArray.from_contains(
+                    [(schema, 0, mn - 1)])))
+            if mx != I.inf:
+                negated.append(JSONTypeArray(JSONTypeArray.from_contains(
+                    [(schema, mx + 1, I.inf)])))
         return JSONanyOfFactory({"anyOf": negated})
 
 
@@ -1046,7 +1153,7 @@ class JSONTypeObject(JSONschema):
             mn = max(s1.minProperties, s2.minProperties)
             if mn > len(required):
                 ret["minProperties"] = mn
-            mx = min(s1.maxProperties, s2.maxProperties)
+            mx = min(s.get("maxProperties", I.inf) for s in (s1, s2))
             if mx != I.inf:
                 ret["maxProperties"] = mx
 
@@ -1065,14 +1172,17 @@ class JSONTypeObject(JSONschema):
                     patterns[k] = patterns[k].meet(v) if k in patterns else v
 
             additional = s1.additionalProperties.meet(s2.additionalProperties)
+            # What is forbidden on one side remains forbidden.
+            forbidden = {k: v for k, v in patterns.items() if is_bot(v)}
             if any(not is_top(i.additionalProperties)
-                   and not set(i.get("patternProperties", {})).issuperset(
-                       j.get("patternProperties", {}))
+                   and not {*i.get("patternProperties", {}), *forbidden}
+                   .issuperset(j.get("patternProperties", {}))
                    for i, j in [(s1, s2), (s2, s1)]):
                 # A key matching a pattern of only one side is an additional
                 # property of the other one, which restricts it.
-                patterns = {}
-                for keys, keys1, keys2 in _partition_keys(s1, s2):
+                patterns = forbidden
+                for keys, keys1, keys2 in _partition_keys(
+                        s1, s2, include_forbidden=False):
                     if not keys1 and not keys2:
                         continue
                     for k in filter(keys.accepts, properties):
@@ -1081,8 +1191,9 @@ class JSONTypeObject(JSONschema):
                     if keys.empty():
                         continue
                     pattern = regex.to_json_pattern(regex.from_automaton(keys))
-                    patterns[pattern] = s1.schema_for_patterns(keys1).meet(
-                        s2.schema_for_patterns(keys2))
+                    if pattern not in patterns:
+                        patterns[pattern] = s1.schema_for_patterns(keys1).meet(
+                            s2.schema_for_patterns(keys2))
 
             if properties:
                 ret["properties"] = properties
@@ -1099,7 +1210,11 @@ class JSONTypeObject(JSONschema):
                 ret["additionalProperties"] = False
             elif not is_top(additional):
                 ret["additionalProperties"] = additional
-            return JSONTypeObject(ret)
+            ret = JSONTypeObject(ret)
+            # Usually, the names still imply the same limit.
+            mx = min(s1.maxProperties, s2.maxProperties)
+            return ret if ret.maxProperties <= mx \
+                else JSONTypeObject({**ret, "maxProperties": mx})
 
         return super().meet_handle_rhs(s, _meetObject)
 
@@ -1125,7 +1240,9 @@ class JSONTypeObject(JSONschema):
             if not s1.required.issuperset(s2.required):
                 print_db("object__required")
                 return False
-            if s1.interval not in s2.interval:
+            # The names and required properties imply the other limits.
+            if s1.minProperties < s2.get("minProperties", 0) \
+                    or s1.maxProperties > s2.get("maxProperties", I.inf):
                 print_db("object__size")
                 return False
 
@@ -1206,27 +1323,57 @@ class JSONTypeObject(JSONschema):
         return JSONanyOfFactory({"anyOf": negated})
 
 
-def _partition_keys(s1, s2):
+def _partition_keys(s1, s2, include_forbidden=True):
     ''' Partition all possible keys by the patterns they match. Yields an
         automaton for the keys together with the indices of the matching
         patternProperties of s1 and s2. This includes the keys in properties,
-        as excluding many of them in advance would be expensive. '''
+        as excluding many of them in advance would be expensive.
+
+        Keys that s1 forbids are left out. Alternatively, all patterns that
+        only forbid keys are ignored. '''
+
+    patterns = {}
+    for side, s in enumerate((s1, s2)):
+        for i, (pattern, schema) in enumerate(s.patternProperties):
+            if include_forbidden or not is_bot(schema):
+                patterns.setdefault(pattern, ([], []))[side].append(i)
 
     parts = [(regex.to_automaton(None), (), ())]
-    for side, s in enumerate((s1, s2)):
-        for i, (pattern, _) in enumerate(s.patternProperties):
-            pattern = regex.to_automaton(pattern)
-            refined = []
-            for keys, *indices in parts:
-                without = keys.difference(pattern)
-                if not without.empty():
-                    refined.append((without, *indices))
-                matching = keys & pattern
-                if not matching.empty():
-                    indices[side] += (i,)
-                    refined.append((matching, *indices))
-            parts = refined
+    for pattern, (new1, new2) in patterns.items():
+        automaton = regex.to_automaton(pattern)
+        is_forbidden = any(is_bot(s1.patternProperties[i][1]) for i in new1)
+        refined = []
+        for keys, keys1, keys2 in parts:
+            without = keys.difference(automaton)
+            if not without.empty():
+                refined.append((without, keys1, keys2))
+            matching = None if is_forbidden else keys & automaton
+            if matching is not None and not matching.empty():
+                refined.append((matching, (*keys1, *new1), (*keys2, *new2)))
+        parts = refined
     return parts
+
+
+def restrict_names(names):
+    ''' The schema of objects all of whose keys comply with a schema. '''
+    strings = [i for i in get_default_types_except()
+               if i.type == "string"] if is_top(names) \
+        else [i for i in alternatives_of(names) if i.type == "string"]
+    if any(i.has_formats for i in strings):
+        raise UnsupportedKeyword("propertyNames")
+    if all(i.hasEnum() for i in strings):
+        return JSONTypeObject({
+            "properties": {k: JSONtop() for i in strings for k in i.enum},
+            "additionalProperties": JSONbot()})
+    forbidden = None
+    for i in strings:
+        if i.pattern is None and i.minLength == 0 and i.maxLength == I.inf:
+            return JSONTypeObject({})
+        forbidden = regex.meet(forbidden, regex.with_other_length(
+            i.minLength, None if i.maxLength == I.inf else i.maxLength,
+            None if i.pattern is None else regex.complement(i.pattern)))
+    return JSONTypeObject({"patternProperties": {
+        regex.to_json_pattern(forbidden): JSONbot()}})
 
 
 def alternatives_of(s):

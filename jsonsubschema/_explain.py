@@ -16,9 +16,10 @@ import jsonref
 from jsonsubschema._canonicalization import (
     canonicalize_dict, simplify_schema_and_embed_checkers)
 from jsonsubschema._checkers import (
-    JSONanyOfFactory, JSONbot, JSONTypeArray, JSONTypeObject, alternatives_of,
-    get_default_types_except, is_bot, is_top, subtract)
-from jsonsubschema._dialects import load
+    JSONanyOfFactory, JSONbot, JSONTypeArray, JSONTypeObject, JSONTypeString,
+    alternatives_of, get_default_types_except, is_bot, is_top, subtract)
+from jsonsubschema._dialects import DRAFT_2019, TARGET, get_siblings, load
+from jsonsubschema._regex import literals
 from jsonsubschema.exceptions import _UnsupportedCase
 
 _LOWER = ("minimum", "exclusiveMinimum")
@@ -31,12 +32,15 @@ _GROUPS = {
     "additionalProperties": (
         "properties", "patternProperties", "additionalProperties"),
     "if": ("if", "then", "else"),
+    "contains": ("contains", "minContains", "maxContains"),
 }
-_DEPENDENT = {"additionalItems": "items", "then": "if", "else": "if"}
+_DEPENDENT = {"additionalItems": "items", "then": "if", "else": "if",
+              "minContains": "contains", "maxContains": "contains"}
+_UNEVALUATED = ("unevaluatedProperties", "unevaluatedItems")
 # What the schema false is equivalent to. It has no keyword to refer to.
 _FALSE = {"not": {}}
 _IGNORED = {"$schema", "$id", "$defs", "definitions", "$comment", "title",
-            "description", "examples", "default"}
+            "description", "examples", "default", TARGET}
 
 
 def _join(pointer, *keys):
@@ -73,6 +77,8 @@ class Explainer:
         self.lhs_rewriter, self.lhs_parts = load(s1)
         self.rewriter, self.rhs_parts = load(s2)
         self.prepared = {}
+        # Their ids serve as keys, so they must not be reused.
+        self.nodes = []
         self.unsupported = None
 
     def explain(self):
@@ -100,8 +106,7 @@ class Explainer:
                 schema.__subject__, target, rewriter)
             if rewriter.respects_siblings and len(reference) > 1:
                 yield from Explainer.conjuncts(
-                    {k: v for k, v in reference.items() if k != "$ref"},
-                    pointer, rewriter)
+                    get_siblings(schema), pointer, rewriter)
         elif isinstance(schema, bool):
             if not schema:
                 yield _FALSE, pointer
@@ -147,16 +152,20 @@ class Explainer:
 
     # Checks
 
-    def prepare(self, schema, key=None):
+    def prepare(self, schema, key=None, unevaluated=None):
+        ''' The canonical form of a schema, or only of the restriction by the
+            given keyword for unevaluated properties or items. '''
         if key not in self.prepared or key is None:
+            schema = self.rewriter.rewrite_unevaluated(schema, unevaluated) \
+                if unevaluated else self.rewriter.rewrite(schema)
             self.prepared[key] = simplify_schema_and_embed_checkers(
-                canonicalize_dict(self.rewriter.rewrite(schema)))
+                canonicalize_dict(schema))
         return self.prepared[key]
 
-    def is_satisfied(self, lhs, schema, key=None):
+    def is_satisfied(self, lhs, schema, key=None, unevaluated=None):
         ''' Whether lhs is a subtype, or None if we do not know. '''
         try:
-            return lhs.isSubtype(self.prepare(schema, key))
+            return lhs.isSubtype(self.prepare(schema, key, unevaluated))
         except _UnsupportedCase as e:
             self.unsupported = e
             return None
@@ -167,6 +176,7 @@ class Explainer:
         ret = []
         for node, node_pointer in self.conjuncts(
                 schema, pointer, self.rewriter):
+            self.nodes.append(node)
             for keyword in node:
                 if keyword in _IGNORED or keyword == "allOf" \
                         or _DEPENDENT.get(keyword) in node:
@@ -177,8 +187,13 @@ class Explainer:
                     # Only the names matter here, not the values.
                     for k in ("properties", "patternProperties"):
                         group[k] = dict.fromkeys(group.get(k, {}), {})
+                is_unevaluated = keyword in _UNEVALUATED
+                if is_unevaluated and not self.rewriter.supports(DRAFT_2019):
+                    continue
                 if self.is_satisfied(
-                        lhs, group, (id(node), keyword)) is not False:
+                        lhs, node if is_unevaluated else group,
+                        (id(node), keyword),
+                        keyword if is_unevaluated else None) is not False:
                     continue
                 context = _Context(self, lhs, location, node, node_pointer,
                                    field, keyword)
@@ -321,7 +336,8 @@ class _Context:
                            "additionalProperties").explain()
         return ret
 
-    def explain_other_properties(self, names, group, message):
+    def explain_other_properties(self, names, group, message,
+                                 unevaluated=None):
         ''' Names are those that the keyword applies to. '''
         ret = []
         for name, schema, keys in names:
@@ -335,7 +351,8 @@ class _Context:
         rest = JSONanyOfFactory({"anyOf": [i.meet(JSONTypeObject(
             {"properties": {name: JSONbot() for name, _, _ in names}}))
             for i in self.of_type("object", JSONTypeObject)]})
-        if self.explainer.is_satisfied(rest, group) is False:
+        if self.explainer.is_satisfied(
+                rest, group, unevaluated=unevaluated) is False:
             ret.append(self.reason(message))
         return ret
 
@@ -348,11 +365,38 @@ class _Context:
         group = {"properties": dict.fromkeys(properties, {}),
                  "patternProperties": dict.fromkeys(patterns, {}),
                  "additionalProperties": self.value}
+        return self.explain_other_properties(
+            names, group, self.describe_others("fields"))
+
+    def describe_others(self, name):
         if self.value is False:
-            message = "Other fields must not be allowed."
-        else:
-            message = "Other fields have to be restricted or forbidden."
-        return self.explain_other_properties(names, group, message)
+            return f"Other {name} must not be allowed."
+        return f"Other {name} have to be restricted or forbidden."
+
+    def explain_unevaluatedProperties(self):
+        evaluated = [i for _, i in self.explainer.rewriter.get_cases(
+            {k: v for k, v in self.node.items() if k != self.rule}, self.rule)]
+        # If only some of the cases evaluate a field, we cannot tell more.
+        names = [] if None in evaluated else [
+            (name, self.value, ()) for name in self.known_names()
+            if not any(name in i or any(re.search(k, name) for k in j)
+                       for i, j in evaluated)]
+        return self.explain_other_properties(
+            names, self.node, self.describe_others("fields"), self.rule)
+
+    def explain_unevaluatedItems(self):
+        return [self.reason(self.describe_others("items"))]
+
+    def explain_propertyNames(self):
+        names = self.explainer.prepare(self.value)
+        return self.explain_other_properties(
+            [(name, False, ()) for name in self.known_names()
+             if not JSONTypeString({
+                 "enum": [name], "pattern": literals([name])
+                 }).isSubtype(names)],
+            {"propertyNames": self.value},
+            "Fields whose names do not comply must not be allowed: "
+            f"{_show(self.value)}.")
 
     def explain_patternProperties(self):
         ret = []
@@ -408,7 +452,7 @@ class _Context:
             if schema is False and not is_bot(lhs):
                 ret.append({**self.reason("Further items are not allowed.",
                                           field=field), "rule": rule,
-                            "basePath": _join(self.pointer, rule)})
+                            "basePath": _join(self.pointer, rule, *keys)})
             elif location.nodes:
                 ret += self.compare(lhs, location, schema, *keys,
                                     field=field, rule=rule)
@@ -418,6 +462,25 @@ class _Context:
                     if index == count else "The item has to be restricted.",
                     field=field), "rule": rule,
                     "basePath": _join(self.pointer, rule, *keys)})
+        return ret
+
+    def explain_contains(self):
+        limits = {"minContains": 1}
+        if self.explainer.rewriter.supports(DRAFT_2019):
+            limits.update((k, self.node[k]) for k in (
+                "minContains", "maxContains") if k in self.node)
+        ret = []
+        for rule, limit in limits.items():
+            if self.explainer.is_satisfied(self.lhs, {
+                    "contains": self.value, "minContains": 0,
+                    rule: limit}) is not False:
+                continue
+            message = "At least" if rule == "minContains" else "At most"
+            message += f" {limit} of the items must comply with " \
+                       f"{_show(self.value)}."
+            rule = rule if rule in self.node else self.rule
+            ret.append({**self.reason(message), "rule": rule,
+                        "basePath": _join(self.pointer, rule)})
         return ret
 
     # Combinations

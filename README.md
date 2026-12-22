@@ -108,8 +108,9 @@ Without `$schema`, they have to be valid Draft 4 schemas, but newer keywords are
 * `format` restricts strings: `{"type": "string"}` is not a subschema of `{"type": "string", "format": "date"}`.
   Unknown formats are only subschemas of themselves. To treat formats as annotations instead, as validators do by
   default, call `set_ignore_format(True)`, or pass `--ignore-format` to the CLI.
-* `contains`, `propertyNames`, `unevaluatedItems`, `unevaluatedProperties`, and `$recursiveRef` raise
-  `UnsupportedKeyword`, as ignoring them would lead to wrong results.
+* `$recursiveRef`, `unevaluatedItems` together with `contains`, and `propertyNames` with a `format` raise
+  `UnsupportedKeyword`, as ignoring them would lead to wrong results. So do unevaluated properties or items if there are
+  too many combinations of subschemas that may evaluate them.
 * Recursive references, and some negated schemas, are not supported either. They raise exceptions, too.
 
 [conformance](conformance/README.md) contains schemas with their expected results.

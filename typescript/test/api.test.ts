@@ -54,12 +54,14 @@ test('drafts', () => {
   assert.throws(() => isSubschema({ $schema: 'https://json-schema.org/draft/2020-12/schema' }, {}), UnsupportedDraftError);
   assert.throws(() => isSubschema({ type: 'text' }, {}), InvalidSchemaError);
   assert.throws(() => isSubschema({ $schema: DRAFT_4, exclusiveMinimum: 1 }, {}), InvalidSchemaError);
-  assert.throws(() => isSubschema({ $schema: DRAFT_7, propertyNames: { maxLength: 1 } }, {}), UnsupportedKeywordError);
+  assert.throws(() => isSubschema({ $schema: DRAFT_2019, $recursiveRef: '#' }, {}), UnsupportedKeywordError);
+  assert.throws(() => isSubschema({ propertyNames: { format: 'date' } }, {}), UnsupportedKeywordError);
   assert.ok(isSubschema(
     { $schema: DRAFT_7, exclusiveMinimum: 1 }, { $schema: DRAFT_4, minimum: 1, exclusiveMinimum: true }));
   // Unknown keywords are ignored, but only if there is a declared draft.
   assert.ok(isSubschema({ $schema: DRAFT_4 }, { $schema: DRAFT_4, contains: { type: 'null' } }));
-  assert.throws(() => isSubschema({}, { contains: { type: 'null' } }), UnsupportedKeywordError);
+  assert.ok(!isSubschema({}, { contains: { type: 'null' } }));
+  assert.throws(() => isSubschema({}, { prefixItems: [{ type: 'null' }] }), UnsupportedKeywordError);
 });
 
 test('references', () => {
@@ -76,6 +78,15 @@ test('references', () => {
       z: { $id: 'other.json', allOf: [{ $ref: '#/definitions/y' }], definitions: { y: { type: 'number' } } } } });
   check({ allOf: [{ $ref: '#x' }], definitions: { x: { $id: '#x', type: 'number' } } });
   check({ $id: 'urn:example:root', allOf: [{ $ref: '#/definitions/x' }], definitions: { x: { type: 'number' } } });
+  // Pointers are relative to the closest schema with an $id.
+  const embedded = {
+    $schema: DRAFT_7, $id: 'https://example.com/root.json', type: 'object',
+    properties: { x: { $id: 'x.json', type: 'array', items: { $ref: '#/definitions/y' }, definitions: { y: { type: 'number' } } } },
+    definitions: { y: { type: 'string' } },
+  };
+  const items = (type: string): object => ({ type: 'object', properties: { x: { type: 'array', items: { type } } } });
+  assert.ok(isEquivalent(embedded, items('number')));
+  assert.equal(explainSubschema(items('string'), embedded)[0].basePath, '/properties/x/definitions/y/type');
   // Since Draft 2019-09, keywords next to a reference are in effect.
   const anchor = { $schema: DRAFT_2019, $ref: '#x', maximum: 5, $defs: { x: { $anchor: 'x', type: 'number' } } };
   assert.ok(isSubschema({ $schema: DRAFT_2019, type: 'integer', maximum: 5 }, anchor));
@@ -91,6 +102,55 @@ test('references', () => {
     assert.throws(() => isSubschema({}, schema), UnsupportedRecursiveRefError);
     assert.throws(() => explainSubschema({}, schema), UnsupportedRecursiveRefError);
   }
+});
+
+test('contains', () => {
+  const contains = (min: number, max: number, type = 'integer'): object => (
+    { $schema: DRAFT_2019, type: 'array', contains: { type }, minContains: min, maxContains: max });
+  assert.ok(isSubschema(contains(2, 3), contains(1, 4)));
+  assert.ok(!isSubschema(contains(1, 4), contains(2, 3)));
+  assert.ok(isSubschema(contains(0, 2, 'number'), contains(0, 2)));
+  assert.ok(isSubschema({ type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 3 }, contains(2, 3)));
+  assert.ok(isSubschema(contains(3, 2), { not: {} }));
+  assert.ok(isSubschema({ type: 'array' }, { $schema: DRAFT_2019, anyOf: [contains(0, 2), contains(3, 1e9), { minItems: 1e9 }] }));
+  assert.ok(isEquivalent({ $schema: DRAFT_2019, enum: [[1], ['a'], [1, 2]], contains: { type: 'integer' }, maxContains: 1 },
+    { const: [1] }));
+});
+
+test('names of properties', () => {
+  const names = (propertyNames: unknown): object => ({ type: 'object', propertyNames });
+  assert.ok(isSubschema(names({ maxLength: 254 }), names({ maxLength: 255 })));
+  assert.ok(!isSubschema(names({ maxLength: 255 }), names({ maxLength: 254 })));
+  assert.ok(isEquivalent(names({ enum: ['a', 1] }),
+    { type: 'object', properties: { a: {} }, additionalProperties: false }));
+  assert.ok(isEquivalent(names({ type: 'null' }), { type: 'object', maxProperties: 0 }));
+  // They remain forbidden when combined with other patterns.
+  const parts = [names({ maxLength: 3 }), { additionalProperties: { type: 'integer' } },
+    { patternProperties: { '^.{4}': { type: 'integer' }, '^b': {} } }];
+  for (let i = 0; i < 3; i++) {
+    assert.ok(isSubschema({ allOf: [...parts.slice(i), ...parts.slice(0, i)] }, names({ maxLength: 3 })));
+  }
+});
+
+test('unevaluated properties and items', () => {
+  const schema = {
+    $schema: DRAFT_2019, $ref: '#base', properties: { a: {} }, unevaluatedProperties: false,
+    anyOf: [{ properties: { b: { type: 'integer' } }, required: ['b'] }, { properties: { c: {} } }],
+    $defs: { base: { $anchor: 'base', type: 'object', properties: { d: {} } } },
+  };
+  const closed = (properties: object, required?: string[]): object => (
+    { type: 'object', properties, additionalProperties: false, ...(required && { required }) });
+  assert.ok(isSubschema(schema, closed({ a: {}, b: {}, c: {}, d: {} })));
+  assert.ok(isSubschema(closed({ a: {}, c: {}, d: {} }), schema));
+  assert.ok(isSubschema(closed({ b: { type: 'integer' }, d: {} }, ['b']), schema));
+  assert.ok(!isSubschema(closed({ b: {} }, ['b']), schema));
+  assert.deepEqual(explainSubschema(closed({ a: {}, e: {} }), schema).map(({ field, basePath }) => [field, basePath]),
+    [['/e', '/unevaluatedProperties']]);
+  assert.ok(isEquivalent(
+    { $schema: DRAFT_2019, type: 'array', allOf: [{ items: [{}, {}] }, { items: [{}] }], unevaluatedItems: false },
+    { type: 'array', maxItems: 2 }));
+  assert.throws(() => isSubschema({}, { $schema: DRAFT_2019, contains: { type: 'null' }, unevaluatedItems: false }),
+    UnsupportedKeywordError);
 });
 
 test('formats', () => {

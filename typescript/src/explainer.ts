@@ -8,10 +8,10 @@
  */
 
 import {
-  allTypes, anyOf, ArraySchema, BOT, isEqual, isObject, ObjectSchema, Schema, subtract,
+  allTypes, anyOf, ArraySchema, BOT, isEqual, isObject, ObjectSchema, Schema, StringSchema, subtract,
 } from './checkers';
-import { Compiler } from './compiler';
-import { join, Keywords, Located, SchemaDocument } from './document';
+import { Compiler, Unevaluated, UNEVALUATED } from './compiler';
+import { DRAFT_2019, join, Keywords, Located, SchemaDocument, splitReference } from './document';
 import { UnsupportedError, UnsupportedRecursiveRefError } from './errors';
 import { Pattern } from './regex';
 
@@ -41,8 +41,11 @@ const GROUPS: Record<string, string[]> = {
   items: ['items', 'additionalItems'],
   additionalProperties: ['properties', 'patternProperties', 'additionalProperties'],
   if: ['if', 'then', 'else'],
+  contains: ['contains', 'minContains', 'maxContains'],
 };
-const DEPENDENT: Record<string, string> = { additionalItems: 'items', then: 'if', else: 'if' };
+const DEPENDENT: Record<string, string> = {
+  additionalItems: 'items', then: 'if', else: 'if', minContains: 'contains', maxContains: 'contains',
+};
 /** What the schema false is equivalent to. It has no keyword to refer to. */
 const FALSE: Keywords = { not: {} };
 const IGNORED = new Set([
@@ -100,13 +103,13 @@ class Location {
 /** Resolve references, and split allOf. */
 function* conjuncts(document: SchemaDocument, located: Located, active: readonly unknown[] = []): Generator<Node> {
   const { schema, pointer, base } = located;
+  const { ref, siblings } = splitReference(isObject(schema) ? schema : {});
   if (!isObject(schema)) {
     if (!schema) yield { schema: FALSE, pointer, base };
-  } else if (typeof schema.$ref === 'string') {
-    const target = document.dereference(schema.$ref, base);
-    if (active.includes(target.schema)) throw new UnsupportedRecursiveRefError(schema.$ref);
+  } else if (ref !== undefined) {
+    const target = document.dereference(ref, base);
+    if (active.includes(target.schema)) throw new UnsupportedRecursiveRefError(ref);
     yield* conjuncts(document, target, [...active, target.schema]);
-    const { $ref: _, ...siblings } = schema;
     if (document.respectsSiblings && Object.keys(siblings).length) {
       yield* conjuncts(document, { schema: siblings, pointer, base }, active);
     }
@@ -122,9 +125,9 @@ function* conjuncts(document: SchemaDocument, located: Located, active: readonly
 /** The parts of a document's root. Keywords next to a reference come first. */
 function getParts({ root, respectsSiblings }: SchemaDocument): Located[] {
   const { schema } = root;
-  if (!isObject(schema) || typeof schema.$ref !== 'string') return [root];
-  const { $ref, ...siblings } = schema;
-  const reference = { ...root, schema: { $ref } };
+  const { ref, siblings } = splitReference(isObject(schema) ? schema : {});
+  if (ref === undefined) return [root];
+  const reference = { ...root, schema: { $ref: ref } };
   return respectsSiblings ? [{ ...root, schema: siblings }, reference] : [reference];
 }
 
@@ -180,13 +183,13 @@ export class Explainer {
     return this.rhs.document.child(node, ...keys);
   }
 
-  prepare(schema: unknown, base: string): Schema {
+  prepare({ schema, base }: Pick<Located, 'schema' | 'base'>): Schema {
     return this.rhs.compile(schema, base);
   }
 
   /** Whether the left-hand side is a subtype, or null if we do not know. */
   isSatisfied(lhs: Schema, schema: unknown, base: string): boolean | null {
-    return this.check(lhs, () => this.prepare(schema, base));
+    return this.check(lhs, () => this.prepare({ schema, base }));
   }
 
   private check(lhs: Schema, prepare: () => Schema): boolean | null {
@@ -199,13 +202,28 @@ export class Explainer {
     }
   }
 
+  /** Likewise, but only for the unevaluated properties or items. */
+  isUnevaluatedSatisfied(lhs: Schema, { schema, base }: Node, keyword: Unevaluated): boolean | null {
+    return this.check(lhs, () => this.rhs.compileUnevaluated(schema, base, keyword));
+  }
+
+  /** What the subschemas next to the keyword may evaluate. */
+  evaluatedBy({ schema, base }: Node, keyword: Unevaluated) {
+    const { [keyword]: _, ...others } = schema;
+    return this.rhs.getCases(others, base, keyword).map((i) => i.evaluated);
+  }
+
+  hasContainsLimits(): boolean {
+    return this.rhs.document.supports(DRAFT_2019);
+  }
+
   /** Like isSatisfied, but only prepares a part of a node once. */
   isGroupSatisfied(lhs: Schema, node: Node, key: string, group: Keywords): boolean | null {
     return this.check(lhs, () => {
       let known = this.prepared.get(node.schema);
       if (!known) this.prepared.set(node.schema, known = new Map());
       let schema = known.get(key);
-      if (!schema) known.set(key, schema = this.prepare(group, node.base));
+      if (!schema) known.set(key, schema = this.prepare({ schema: group, base: node.base }));
       return schema;
     });
   }
@@ -216,6 +234,12 @@ export class Explainer {
     for (const node of conjuncts(this.rhs.document, located)) {
       for (const keyword of Object.keys(node.schema)) {
         if (IGNORED.has(keyword) || has(node.schema, DEPENDENT[keyword])) continue;
+        if (isUnevaluated(keyword)) {
+          if (this.rhs.document.supports(DRAFT_2019) && this.isUnevaluatedSatisfied(lhs, node, keyword) === false) {
+            reasons.push(...new Context(this, lhs, location, node, field, keyword).explain());
+          }
+          continue;
+        }
         const group = Object.fromEntries((GROUPS[keyword] ?? [keyword])
           .filter((i) => has(node.schema, i)).map((i) => [i, node.schema[i]]));
         if (keyword === 'additionalProperties') {
@@ -229,6 +253,10 @@ export class Explainer {
     }
     return reasons;
   }
+}
+
+function isUnevaluated(keyword: string): keyword is Unevaluated {
+  return (UNEVALUATED as readonly string[]).includes(keyword);
 }
 
 function withoutValues(value: unknown): Keywords {
@@ -267,6 +295,10 @@ class Context {
       case 'required': return this.explainRequired();
       case 'properties': return this.explainProperties();
       case 'additionalProperties': return this.explainAdditionalProperties();
+      case 'unevaluatedProperties': return this.explainUnevaluatedProperties();
+      case 'unevaluatedItems': return [this.reason(this.describeOthers('items'))];
+      case 'propertyNames': return this.explainPropertyNames();
+      case 'contains': return this.explainContains();
       case 'patternProperties': return this.explainPatternProperties();
       case 'dependencies':
       case 'dependentRequired':
@@ -384,7 +416,7 @@ class Context {
 
   /** The names are those that the keyword applies to. */
   private explainOtherProperties(
-    names: readonly string[], keys: string[], schema: unknown, group: Keywords, message: string,
+    names: readonly string[], keys: string[], schema: unknown, group: Keywords | Unevaluated, message: string,
   ): Reason[] {
     const reasons = names.flatMap((name) => {
       if (schema !== false && !isEqual(schema, FALSE)) return this.compareProperty(name, ...keys);
@@ -392,7 +424,9 @@ class Context {
       return [this.reason(`The field ${show(name)} is not allowed.`, keys, { field: join(this.field, name), path })];
     });
     const others = ObjectSchema.of({ properties: new Map(names.map((i) => [i, BOT])) });
-    if (this.isUnsatisfied(group, anyOf(this.objects.map((i) => i.meet(others))))) reasons.push(this.reason(message));
+    const rest = anyOf(this.objects.map((i) => i.meet(others)));
+    if (typeof group === 'string' ? this.explainer.isUnevaluatedSatisfied(rest, this.node, group) === false
+      : this.isUnsatisfied(group, rest)) reasons.push(this.reason(message));
     return reasons;
   }
 
@@ -403,8 +437,28 @@ class Context {
     const names = this.knownNames.filter((i) => !has(properties, i) && !patterns.some((j) => j.test(i)));
     return this.explainOtherProperties(
       names, [], this.value, { properties, patternProperties, additionalProperties: this.value },
-      this.value === false ? 'Other fields must not be allowed.'
-        : 'Other fields have to be restricted or forbidden.');
+      this.describeOthers('fields'));
+  }
+
+  private describeOthers(name: string): string {
+    return this.value === false ? `Other ${name} must not be allowed.`
+      : `Other ${name} have to be restricted or forbidden.`;
+  }
+
+  private explainUnevaluatedProperties(): Reason[] {
+    const keyword = 'unevaluatedProperties';
+    // If only some of the cases evaluate a field, we cannot tell more.
+    const evaluated = this.explainer.evaluatedBy(this.node, keyword);
+    const names = this.knownNames.filter((name) => evaluated.every((i) =>
+      i && !i.names.has(name) && ![...i.patterns].some((j) => Pattern.from(j).test(name))));
+    return this.explainOtherProperties(names, [], this.value, keyword, this.describeOthers('fields'));
+  }
+
+  private explainPropertyNames(): Reason[] {
+    const names = this.explainer.prepare(this.explainer.child(this.node, this.rule));
+    return this.explainOtherProperties(
+      this.knownNames.filter((i) => !StringSchema.of({ values: [i] }).isSubtype(names)), [], false,
+      { propertyNames: this.value }, `Fields whose names do not comply must not be allowed: ${show(this.value)}.`);
   }
 
   private explainPatternProperties(): Reason[] {
@@ -416,7 +470,7 @@ class Context {
 
   private explainDependencies(): Reason[] {
     return entries(this.value).flatMap(([name, dependency]) => {
-      const lhs = this.lhs.meet(this.explainer.prepare({ required: [name] }, this.node.base));
+      const lhs = this.lhs.meet(this.explainer.prepare({ schema: { required: [name] }, base: this.node.base }));
       if (!Array.isArray(dependency)) {
         return this.explainer.compare(
           lhs, this.location, this.explainer.child(this.node, this.rule, name), this.field);
@@ -455,6 +509,21 @@ class Context {
     return reasons;
   }
 
+  private explainContains(): Reason[] {
+    const limits: Keywords = { minContains: 1 };
+    if (this.explainer.hasContainsLimits()) {
+      for (const i of ['minContains', 'maxContains']) if (has(this.node.schema, i)) limits[i] = this.node.schema[i];
+    }
+    return Object.entries(limits)
+      .filter(([rule, limit]) => this.isUnsatisfied({ contains: this.value, minContains: 0, [rule]: limit }))
+      .map(([rule, limit]) => {
+        const keyword = has(this.node.schema, rule) ? rule : this.rule;
+        return this.reason(
+          `At ${rule === 'minContains' ? 'least' : 'most'} ${show(limit)} of the items must comply with ${show(this.value)}.`,
+          [], { rule: keyword, basePath: join(this.node.pointer, keyword) });
+      });
+  }
+
   // Combinations
 
   private get alternatives(): Located[] {
@@ -479,7 +548,7 @@ class Context {
   }
 
   private explainIf(): Reason[] {
-    const condition = this.explainer.prepare(this.value, this.node.base);
+    const condition = this.explainer.prepare(this.explainer.child(this.node, this.rule));
     const cases = { then: this.lhs.meet(condition), else: subtract(this.lhs, condition) };
     return Object.entries(cases).flatMap(([keyword, lhs]) => (has(this.node.schema, keyword)
       ? this.explainer.compare(lhs, this.location, this.explainer.child(this.node, keyword), this.field) : []));

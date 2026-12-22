@@ -137,6 +137,39 @@ def complement(regex):
     return from_automaton(to_automaton(regex).everythingbut())
 
 
+def with_other_length(shortest, longest, regex=None):
+    ''' All strings with a length outside of the limits, or that match the given
+        regex. longest may be None. '''
+    alternatives = []
+    if shortest > 0:
+        alternatives.append(".{0,%d}" % (shortest - 1))
+    if longest is not None:
+        alternatives.append(".{%d,}" % (longest + 1))
+    if not alternatives:
+        return regex
+    lengths = "|".join(alternatives)
+    # Parsing this would be slow. Each state counts the characters, but the
+    # last one stands for any further number of them.
+    everything = to_automaton(None)
+    last = shortest if longest is None else longest + 1
+    if longest is not None and longest < shortest:
+        automaton = everything
+    else:
+        automaton = type(everything)(
+            alphabet=everything.alphabet, states=set(range(last + 1)),
+            initial=0, finals={*range(shortest),
+                               *([] if longest is None else [last])},
+            map={i: dict.fromkeys(everything.alphabet, min(i + 1, last))
+                 for i in range(last + 1)})
+    _remember(_known_automata, lengths, automaton)
+    if regex is None:
+        return lengths
+    joined = regex + "|" + lengths
+    if joined not in _known_automata:
+        _remember(_known_automata, joined, to_automaton(regex) | automaton)
+    return joined
+
+
 def accepts_only(automaton, strings):
     ''' Whether the automaton accepts none but the given strings. '''
     try:
