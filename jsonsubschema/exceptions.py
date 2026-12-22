@@ -35,6 +35,23 @@ class UnsupportedEnumCanonicalization(_CanonicalizationError):
         return f'Canonicalizing an enum schema of type {self.tau} is not supported.'
 
 
+class UnsupportedRegex(_UnsupportedCase):
+    def __init__(self, pattern):
+        self.pattern = pattern
+
+    def __str__(self):
+        return f'Reasoning about the regex {self.pattern!r} is not supported.'
+
+
+class UnsupportedNegatedNumber(_SubtypeCheckError):
+
+    def __init__(self, schema):
+        self.schema = schema
+
+    def __str__(self):
+        return f'Number negation at {self.schema} is not supported.'
+
+
 class UnsupportedNegatedObject(_SubtypeCheckError):
 
     def __init__(self, schema):

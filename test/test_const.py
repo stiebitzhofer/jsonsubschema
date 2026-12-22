@@ -107,3 +107,24 @@ class TestEnumNotSupported(unittest.TestCase):
 
         with self.subTest():
             self.assertRaises(UnsupportedEnumCanonicalization, isSubschema, s2, s1)
+
+
+class TestConstNumbers(unittest.TestCase):
+
+    def test_integer_valued_number(self) -> None:
+        for s in [{"type": "number", "const": 2},
+                  {"type": "number", "enum": [2, 4]}]:
+            with self.subTest(schema=s):
+                self.assertTrue(isSubschema(s, s))
+                self.assertTrue(isSubschema(s, {"type": "integer"}))
+                self.assertFalse(isSubschema({"type": "number"}, s))
+        self.assertFalse(isSubschema({"type": "number", "enum": [2, 3.5]},
+                                     {"type": "integer"}))
+
+    def test_zero_is_not_false(self) -> None:
+        self.assertTrue(isSubschema({"type": "integer", "enum": [0, False]},
+                                    {"const": 0}))
+
+    def test_const_and_enum(self) -> None:
+        self.assertTrue(isSubschema({"const": 1, "enum": [1, 2]},
+                                    {"const": 1}))

@@ -259,3 +259,18 @@ class TestNotBooleans(unittest.TestCase):
             self.assertTrue(isSubschema(s1, s2))
         with self.subTest('LHS > RHS'):
             self.assertTrue(isSubschema(s2, s1))
+
+
+class TestBooleanValues(unittest.TestCase):
+
+    def test_boolean_enum(self):
+        boolean = {"type": "boolean"}
+        self.assertFalse(isSubschema(boolean, {"enum": [True]}))
+        self.assertFalse(isSubschema(boolean, {"enum": ["", False]}))
+        self.assertTrue(isSubschema(boolean, {"enum": [True, False]}))
+        self.assertTrue(isSubschema(
+            boolean, {"anyOf": [{"enum": [True]}, {"enum": [False]}]}))
+
+    def test_union_of_all_types(self):
+        string = {"type": "string"}
+        self.assertTrue(isSubschema({}, {"anyOf": [string, {"not": string}]}))

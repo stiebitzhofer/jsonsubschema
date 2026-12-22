@@ -3,18 +3,12 @@ Created on June 24, 2019
 @author: Andrew Habib
 '''
 
-import sys
 import jsonref
 
 from jsonsubschema._canonicalization import (
     canonicalize_schema,
     simplify_schema_and_embed_checkers
 )
-from jsonsubschema._utils import (
-    validate_schema,
-    print_db
-)
-
 from jsonsubschema.exceptions import UnsupportedRecursiveRef
 
 
@@ -64,7 +58,7 @@ def meet(s1, s2):
 
 
 def join(s1, s2):
-    ''' Entry point for schema meet operation. '''
+    ''' Entry point for schema join operation. '''
     s1, s2 = prepare_operands(s1, s2)
     return s1.join(s2)
 

@@ -110,3 +110,13 @@ class TestAPI(unittest.TestCase):
 
         with self.subTest():
             self.assertEqual(joinSchemas(s2, s2), s2)
+
+
+class TestOperandsAreKept(unittest.TestCase):
+
+    def test_join_does_not_modify_operands(self):
+        s1 = simplify_schema_and_embed_checkers(canonicalizeSchema(
+            {"anyOf": [{"type": "string"}, {"type": "null"}]}))
+        before = str(s1)
+        s1.join(c.JSONTypeBoolean({}))
+        self.assertEqual(str(s1), before)

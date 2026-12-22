@@ -4,11 +4,8 @@ Created on June 24, 2019
 '''
 
 import copy
-import jsonschema
-import numbers
 import math
 import re
-import sys
 
 import jsonsubschema._constants as definitions
 import jsonsubschema._utils as utils
@@ -16,7 +13,8 @@ from jsonsubschema._checkers import (
     typeToConstructor,
     boolToConstructor,
     JSONtop,
-    JSONbot
+    JSONbot,
+    negate
 )
 from jsonsubschema.exceptions import UnsupportedEnumCanonicalization
 
@@ -60,7 +58,7 @@ def canonicalize_dict(d, outer_key=None):
     #   patternProperties;
     #   dependencies
     # because these should be usual dict containers.
-    if outer_key in ["properties", "patternProperties"]:
+    if outer_key in ["properties", "patternProperties", "definitions"]:
         for k, v in d.items():
             d[k] = canonicalize_dict(v)
         return d
@@ -82,10 +80,12 @@ def canonicalize_dict(d, outer_key=None):
 
     if has_connectors:
         return canonicalize_connectors(d)
-    elif "enum" in d.keys():
-        return canonicalize_enum(d)
     elif "const" in d.keys():
         return canonicalize_const(d)
+    elif "enum" in d.keys():
+        return canonicalize_enum(d)
+    elif "dependencies" in d.keys() and (t is None or t == "object" or "object" in t):
+        return canonicalize_dependencies(d)
     elif utils.is_str(t):
         return canonicalize_single_type(d)
     elif utils.is_list(t):
@@ -163,20 +163,36 @@ def canonicalize_enum(d):
     if not valid_vals:
         return BOT
 
-    d["enum"] = valid_vals
-    actual_t = sorted(
-        set(map(lambda i: definitions.PyTypesToJtypes.get(type(i)), d.get("enum"))))
-    if "type" in d:
-        orig_t = d["type"]
-        orig_t = set([orig_t]) if utils.is_str(orig_t) else set(orig_t)
-        d["type"] = orig_t.intersection(actual_t)
-    else:
-        d["type"] = actual_t
-    return canonicalize_list_of_types(d)
+    # All other keywords have been taken into account by now.
+    types = sorted(set(map(utils.get_json_type, valid_vals)))
+    return canonicalize_list_of_types({"type": types, "enum": valid_vals})
+
 
 def canonicalize_const(d):
-    d["enum"] = [d.pop("const")]
+    const = [d.pop("const")]
+    if "enum" in d:
+        const = utils.get_valid_enum_vals(const, {"enum": d["enum"]})
+        if not const:
+            return BOT
+    d["enum"] = const
     return canonicalize_enum(d)
+
+
+def canonicalize_dependencies(d):
+    ''' Rewrite "if there is a property k, then ..." to
+        "there is no property k, or ...". '''
+    allofs = []
+    for k, v in d.pop("dependencies").items():
+        # Dependencies are only about objects.
+        others = {"type": sorted(definitions.Jtypes.difference(["object"]))}
+        absent = {"type": "object", "properties": {k: BOT}}
+        if utils.is_list(v):
+            dependent = {"type": "object", "required": sorted(set(v))}
+        else:
+            dependent = {"allOf": [{"type": "object"}, v]}
+        allofs.append({"anyOf": [others, absent, dependent]})
+    return canonicalize_dict({"allOf": [d] + allofs})
+
 
 def canonicalize_connectors(d):
     connectors = definitions.Jconnectors.intersection(d.keys())
@@ -264,7 +280,7 @@ def canonicalize_not(d):
         # elif c == "oneOf":
         #     return canonicalize_not({"not": canonicalize_connectors(negated_schema)})
     else:
-        sys.exit(">>>>>> Ewwwww! Shouldn't be here during canonicalization. <<<<<<")
+        raise ValueError(f"Not a canonicalized schema: {negated_schema}")
 
 
 def rewrite_enum(d):
@@ -359,7 +375,7 @@ def simplify_schema_and_embed_checkers(s):
         return typeToConstructor.get(s["type"])(s)
 
     if "not" in s:
-        return typeToConstructor.get(s["not"]["type"]).neg(s["not"])
+        return negate(simplify_schema_and_embed_checkers(s["not"]))
 
     if "anyOf" in s:
         anyofs = [simplify_schema_and_embed_checkers(i) for i in s["anyOf"]]

@@ -643,11 +643,11 @@ class TestCompositeNumericSubtype(unittest.TestCase):
     def test_all_all_3(self):
         s1 = {"type": "number", "allOf": [{"multipleOf": .3}]}
         s2 = {"type": "number", "multipleOf": 3,
-              "allOf": [{"type": "integer"}, {"type": "number", "multipleOf": 3}]}  # ..., -30, -15, 15, 30, 45, ..
+              "allOf": [{"type": "integer"}, {"type": "number", "multipleOf": 3}]}  # ..., -3, 0, 3, 6, ..
         with self.subTest():
             self.assertFalse(isSubschema(s1, s2))
-        with self.subTest():
-            self.assertFalse(isSubschema(s2, s1))
+        with self.subTest():  # 3 == 10 * .3
+            self.assertTrue(isSubschema(s2, s1))
 
     def test_enum1(self):
         s1 = {"enum": [1, 2, 3]}
@@ -685,3 +685,72 @@ class TestCompositeNumericSubtype(unittest.TestCase):
 class TestNumericUtils(unittest.TestCase):
     def test_float_gcd(self):
         assert float_gcd(0.6, 0.4) == 0.2
+
+
+class TestNumberSets(unittest.TestCase):
+
+    def check(self, s1, s2, expected):
+        with self.subTest(lhs=s1, rhs=s2):
+            self.assertIs(isSubschema(s1, s2), expected)
+
+    def test_result_is_bool(self):
+        self.check({"type": "number"}, {"type": "integer"}, False)
+        self.check({"type": "integer"},
+                   {"type": "integer", "multipleOf": 2}, False)
+
+    def test_multiple_of_larger_than_maximum(self):
+        # 0 and negative numbers are multiples, too.
+        s = {"type": "number", "maximum": 2, "multipleOf": 3}
+        self.check(s, {"type": "integer", "minimum": 3}, False)
+        self.check(s, {"type": "integer", "maximum": 0}, True)
+
+    def test_decimal_multiple_of(self):
+        self.check({"type": "number", "multipleOf": .3},
+                   {"type": "number", "multipleOf": .1}, True)
+        self.check({"type": "integer", "multipleOf": 1.5},
+                   {"type": "integer", "multipleOf": 3}, True)
+
+    def test_overlapping_bounds(self):
+        # Used to raise an exception, depending on the hash seed.
+        s1 = {"type": "number", "minimum": 0, "maximum": 10}
+        s2 = {"type": "number", "minimum": 5, "maximum": 15}
+        union = {"type": "number", "minimum": 0, "maximum": 15}
+        self.check({"anyOf": [s1, s2]}, union, True)
+        self.check(union, {"anyOf": [s1, s2]}, True)
+
+    def test_exclusive_bounds_in_all_of(self):
+        s = {"allOf": [
+            {"type": "number", "minimum": 0, "exclusiveMinimum": True},
+            {"type": "number", "maximum": 10, "exclusiveMaximum": True}]}
+        self.check({"type": "number", "minimum": 0, "maximum": 10}, s, False)
+        self.check({"type": "number", "minimum": 1, "maximum": 9}, s, True)
+
+    def test_union_covers_together(self):
+        self.check({"type": "integer", "minimum": 2, "maximum": 4},
+                   {"anyOf": [{"type": "integer", "multipleOf": 2},
+                              {"type": "integer", "multipleOf": 3}]}, True)
+        self.check({"type": "integer", "minimum": 2, "maximum": 5},
+                   {"anyOf": [{"type": "integer", "multipleOf": 2},
+                              {"type": "integer", "multipleOf": 3}]}, False)
+
+    def test_not_exclusive_bound(self):
+        s = {"not": {"type": "number", "minimum": 5}}
+        self.check({"enum": [5]}, s, False)
+        self.check({"type": "number", "maximum": 5}, s, False)
+        self.check({"type": "number", "maximum": 5,
+                    "exclusiveMaximum": True}, s, True)
+
+    def test_not_multiple_of(self):
+        even = {"type": "integer", "multipleOf": 2}
+        self.check({"not": even}, {"not": {"type": "integer"}}, False)
+        self.check({"enum": [3]}, {"not": even}, True)
+        self.check({"enum": [4]}, {"not": even}, False)
+        self.check({"enum": [1.5]}, {"not": {"type": "integer"}}, True)
+        self.check({"not": {"not": even}}, even, True)
+
+    def test_one_of_integer_and_number(self):
+        # Integers match both, so only the other numbers remain.
+        s = {"oneOf": [{"type": "integer"}, {"type": "number"}]}
+        self.check({"enum": [1.5]}, s, True)
+        self.check({"enum": [1]}, s, False)
+        self.check(s, {"type": "integer"}, False)

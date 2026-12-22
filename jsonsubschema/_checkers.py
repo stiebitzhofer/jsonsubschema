@@ -3,21 +3,20 @@ Created on June 24, 2019
 @author: Andrew Habib
 '''
 
-import copy
-import json
-import math
-import sys
+import itertools
 
 import portion as I
-from greenery import parse
 
 import jsonsubschema.config as config
 
 import jsonsubschema._constants as definitions
+import jsonsubschema._regex as regex
 import jsonsubschema._utils as utils
+from jsonsubschema._numeric import NumberSet, from_fraction, to_fraction
 from jsonsubschema._utils import print_db
 from jsonsubschema.exceptions import (
     UnsupportedNegatedArray,
+    UnsupportedNegatedNumber,
     UnsupportedNegatedObject
 )
 
@@ -72,7 +71,7 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
     def meet(self, s):
         #
         # if self == s or is_top(s):
-        if is_top(s):
+        if is_top(s) or self == s:
             return self
         #
         if is_top(self):
@@ -156,14 +155,15 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
         if is_bot(self) or is_top(s):
             return True
         #
-        if (not is_bot(self) and is_bot(s)) \
-                or (is_top(self) and not is_top(s)):
+        if is_bot(s):
             return False
         #
+        if is_top(self):
+            # The union of all types may still cover everything.
+            return s.type == "anyOf" \
+                and all(t.isSubtype(s) for t in get_default_types_except())
+        #
         return self.subtype_enum(s) and self._isSubtype(s)
-
-    def isSubtype_nonTrivial(self, s):
-        return self._isSubtype_nonTrivial(s)
 
     def subtype_enum(self, s):
         if self.hasEnum():
@@ -181,10 +181,7 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
 
         if s.isBoolean():
             if s.type == "anyOf":
-                if not s.nonTrivialJoin:
-                    return any(isSubtype_cb(self, i) for i in s.anyOf)
-                else:
-                    return self.isSubtype_nonTrivial(s)
+                return any(isSubtype_cb(self, i) for i in s.anyOf)
 
             # elif s.type == "allOf":
             #     return all(isSubtype_cb(self, i) for i in s.allOf)
@@ -288,28 +285,25 @@ class JSONTypeString(JSONschema):
         self.type = self["type"] = "string"
         self.minLength = self.get("minLength", 0)
         self.maxLength = self.get("maxLength", I.inf)
-        # json regexes are not anchored but the greenery library we use
-        # for regex inclusion assumes anchored regexes. So
-        # pad the regex with '.*' from both sides.
-        if "pattern" in s:
-            patrn = utils.regex_unanchor(s["pattern"])
-            self.pattern = utils.prepare_pattern_for_greenry(patrn)
-        else:
-            self.pattern = ""
+        # None if there is no restriction.
+        self.pattern = regex.from_json_pattern(s["pattern"]) \
+            if "pattern" in s else None
 
     def _isUninhabited(self):
-        return (self.minLength > self.maxLength)
-        # or self.pattern == None
-        # See comment below at updateInternalState()
-        # or self.range_with_pattern == None
+        return self.minLength > self.maxLength
+        # Strings can also be uninhabited because of their pattern. But this
+        # is deferred to the actual subtype check for performance.
 
     def updateInternalState(self):
         self.interval = I.closed(self.minLength, self.maxLength)
-        #
-        # Should be done here to check for uninhabited string schema
-        # But will defer it to the actual subtype check for performance...
-        # range = utils.string_range_to_regex(self.minLength, self.maxLength)
-        # self.range_with_pattern = utils.regex_meet(range, self.pattern)
+
+    def pattern_with_length(self):
+        ''' A regex for both the pattern and the length restrictions. '''
+        longest = None if self.maxLength == I.inf else self.maxLength
+        if self.minLength == 0 and longest is None:
+            return self.pattern
+        return regex.meet(
+            regex.length_range(self.minLength, longest), self.pattern)
 
     def _meet(self, s):
 
@@ -317,16 +311,16 @@ class JSONTypeString(JSONschema):
             if s2.type == "string":
                 ret = {}
                 mn = max(s1.minLength, s2.minLength)
-                if utils.is_num(mn):
+                if mn > 0:
                     ret["minLength"] = mn
                 mx = min(s1.maxLength, s2.maxLength)
                 if utils.is_num(mx):
                     ret["maxLength"] = mx
-                # Explicitly anchor pattern when assigned to the json key
-                # to reflect the greenery lib behavior on the json object.
-                patrn = utils.regex_meet(s1.pattern, s2.pattern)
-                if patrn:
-                    ret["pattern"] = "^" + patrn + "$"
+                pattern = regex.meet(s1.pattern, s2.pattern)
+                if pattern is not None:
+                    if s1.pattern != s2.pattern and regex.is_empty(pattern):
+                        return JSONbot()
+                    ret["pattern"] = regex.to_json_pattern(pattern)
                 return JSONTypeString(ret)
             else:
                 return JSONbot()
@@ -337,29 +331,26 @@ class JSONTypeString(JSONschema):
 
         def _joinString(s1, s2):
             if s2.type == "string":
-                ret = {}
-                mn = min(s1.minLength, s2.minLength)
-                if utils.is_num(mn):
-                    ret["minLength"] = mn
-                mx = max(s1.maxLength, s2.maxLength)
-                if utils.is_num(mx):
-                    ret["maxLength"] = mx
-                if s1.minLength == 0 and s1.maxLength == I.inf:
-                    s1_range = None
-                else:
-                    s1_range = utils.string_range_to_regex(
-                        s1.minLength, s1.maxLength)
-                if s2.minLength == 0 and s2.maxLength == I.inf:
-                    s2_range = None
-                else:
-                    s2_range = utils.string_range_to_regex(
-                        s2.minLength, s2.maxLength)
-                s1_new_pattern = utils.regex_meet(s1_range, s1.pattern)
-                s2_new_pattern = utils.regex_meet(s2_range, s2.pattern)
-                if s1_new_pattern and s2_new_pattern:
-                    ret["pattern"] = "^" + s1_new_pattern + \
-                        "$|^" + s2_new_pattern + "$"
-                return JSONTypeString(ret)
+                if s1.pattern is None and s2.pattern is None \
+                        and s1.minLength - 1 <= s2.maxLength \
+                        and s2.minLength - 1 <= s1.maxLength:
+                    ret = {}
+                    mn = min(s1.minLength, s2.minLength)
+                    if mn > 0:
+                        ret["minLength"] = mn
+                    mx = max(s1.maxLength, s2.maxLength)
+                    if utils.is_num(mx):
+                        ret["maxLength"] = mx
+                    return JSONTypeString(ret)
+
+                pattern = regex.join(s1.pattern_with_length(),
+                                     s2.pattern_with_length())
+                if pattern is None:
+                    return JSONTypeString({})
+                if regex.is_empty(pattern):
+                    return JSONbot()
+                return JSONTypeString(
+                    {"pattern": regex.to_json_pattern(pattern)})
             else:
                 return JSONanyOf({"anyOf": [s1, s2]})
 
@@ -368,380 +359,157 @@ class JSONTypeString(JSONschema):
     def _isSubtype(self, s):
 
         def _isStringSubtype(s1, s2):
-            if s2.type == "string":
-                is_sub_interval = s1.interval in s2.interval
-                if not is_sub_interval and not s1.pattern and not s2.pattern:
-                    return False
-                #
-                if s1.pattern == s2.pattern:
-                    return True
-                elif s1.hasEnum():
-                    return super(JSONTypeString, s1).subtype_enum(s2)
-                else:
-                    if s1.minLength == 0 and s1.maxLength == I.inf:
-                        pattern1 = s1.pattern
-                    else:
-                        s1_range = utils.string_range_to_regex(
-                            s1.minLength, s1.maxLength)
-                        pattern1 = utils.regex_meet(s1_range, s1.pattern)
-
-                    if s2.minLength == 0 and s2.maxLength == I.inf:
-                        pattern2 = s2.pattern
-                    else:
-                        s2_range = utils.string_range_to_regex(
-                            s2.minLength, s2.maxLength)
-                        pattern2 = utils.regex_meet(s2_range, s2.pattern)
-
-                    if utils.regex_isSubset(pattern1, pattern2):
-                        return True
-                    else:
-                        return False
-            else:
+            if s2.type != "string":
                 return False
+            if s1.hasEnum():
+                return s1.subtype_enum(s2)
+            if s1.interval in s2.interval \
+                    and (s2.pattern is None or s1.pattern == s2.pattern):
+                return True
+            if s1.pattern is None and s2.pattern is None:
+                return False
+            return regex.is_subset(s1.pattern_with_length(),
+                                   s2.pattern_with_length())
 
         return super().isSubtype_handle_rhs(s, _isStringSubtype)
 
     @staticmethod
     def neg(s):
-        negated_strings = []
-        non_string = boolToConstructor.get("anyOf")(
-            {"anyOf": get_default_types_except("string")})
+        s = JSONTypeString(s)
+        negated = get_default_types_except("string")
 
-        if "minLength" in s and s["minLength"] - 1 >= 0:
-            negated_strings.append(JSONTypeString(
-                {"maxLength": s["minLength"] - 1}))
-        if "maxLength" in s:
-            negated_strings.append(JSONTypeString(
-                {"minLength": s["maxLength"] + 1}))
-        if "pattern" in s:
-            # Explicitly anchor pattern when assigned to the json key
-            # to reflect the greenery lib behavior on the json object.
-            patrn = utils.prepare_pattern_for_greenry(
-                utils.regex_unanchor(s["pattern"]))
-            negated_strings.append(JSONTypeString(
-                {"pattern": "^" + utils.complement_of_string_pattern(patrn) + "$"}))
+        if s.minLength > 0:
+            negated.append(JSONTypeString({"maxLength": s.minLength - 1}))
+        if s.maxLength != I.inf:
+            negated.append(JSONTypeString({"minLength": s.maxLength + 1}))
+        if s.pattern is not None:
+            pattern = regex.complement(s.pattern)
+            if not regex.is_empty(pattern):
+                negated.append(JSONTypeString(
+                    {"pattern": regex.to_json_pattern(pattern)}))
 
-        if len(negated_strings) == 0:
-            return non_string
-        else:
-            joined_string = boolToConstructor.get(
-                "anyOf")({"anyOf": negated_strings})
-            return non_string.join(joined_string)
+        return JSONanyOfFactory({"anyOf": negated})
 
 
 class JSONTypeNumeric(JSONschema):
+    ''' Integers and numbers. All operations rely on the set of numbers that
+        is described by the schema, see _numeric.py. '''
+
+    # The integers are the multiples of 1.
+    base_factor = None
 
     def __init__(self, s):
         super().__init__(s)
-        self.minimum = self.get("minimum", -I.inf)
-        self.maximum = self.get("maximum", I.inf)
-        self.exclusiveMinimum = self.get("exclusiveMinimum", False)
-        self.exclusiveMaximum = self.get("exclusiveMaximum", False)
-        self.multipleOf = self.get("multipleOf", None)
-
-    def _isUninhabited(self):
-        return self.interval.empty \
-            or utils.is_num(self.multipleOf) and self.multipleOf > self.maximum
+        self.type = self["type"] = self.type_name
 
     def updateInternalState(self):
-        self.build_interval_draft4()
+        minimum = to_fraction(self.get("minimum", -I.inf))
+        maximum = to_fraction(self.get("maximum", I.inf))
+        interval = I.closed(minimum, maximum)
+        if self.get("exclusiveMinimum", False):
+            interval &= I.open(minimum, I.inf)
+        if self.get("exclusiveMaximum", False):
+            interval &= I.open(-I.inf, maximum)
+
+        # Negating multipleOf leads to a "not" next to the numeric keywords.
+        excluded = self.get("not", {})
+        excluded = [to_fraction(i["multipleOf"])
+                    for i in excluded.get("anyOf", [excluded]) if i]
+
+        self.numbers = NumberSet(
+            interval, to_fraction(self.get("multipleOf")), excluded
+        ).meet(NumberSet(I.open(-I.inf, I.inf), self.base_factor))
+        self.uninhabited = self.numbers.is_empty()
+
+    def _isUninhabited(self):
+        return self.uninhabited
+
+    @staticmethod
+    def from_numbers(numbers):
+        ''' The schema for a set of numbers. '''
+        if numbers.is_empty():
+            return JSONbot()
+
+        ret = {}
+        interval, factor = numbers.interval, numbers.factor
+        if interval.lower != -I.inf:
+            ret["minimum"] = from_fraction(interval.lower)
+            if interval.left == I.OPEN:
+                ret["exclusiveMinimum"] = True
+        if interval.upper != I.inf:
+            ret["maximum"] = from_fraction(interval.upper)
+            if interval.right == I.OPEN:
+                ret["exclusiveMaximum"] = True
+        if factor is not None and factor != 1:
+            ret["multipleOf"] = from_fraction(factor)
+        if numbers.excluded:
+            excluded = [{"multipleOf": from_fraction(e)}
+                        for e in sorted(numbers.excluded)]
+            ret["not"] = excluded[0] if len(excluded) == 1 \
+                else {"anyOf": excluded}
+
+        if factor is not None and factor.denominator == 1:
+            return JSONTypeInteger(ret)
+        return JSONTypeNumber(ret)
 
     def _meet(self, s):
 
         def _meetNumeric(s1, s2):
-            if s1.type in definitions.Jnumeric and s2.type in definitions.Jnumeric:
-                ret = {}
-
-                mn = max(s1.minimum, s2.minimum)
-                if utils.is_num(mn):
-                    ret["minimum"] = mn
-
-                mx = min(s1.maximum, s2.maximum)
-                if utils.is_num(mx):
-                    ret["maximum"] = mx
-
-                mulOf = utils.lcm(s1.multipleOf, s2.multipleOf)
-                if mulOf:
-                    ret["multipleOf"] = mulOf
-
-                if s1.type == s2.type == "number":
-                    return JSONTypeNumber(ret)
-                else:  # case one of them or both are integers
-                    return JSONTypeInteger(ret)
-
-            else:
+            if s2.type not in definitions.Jnumeric:
                 return JSONbot()
+            # Only NaN is still represented by an enum.
+            for i, j in [(s1, s2), (s2, s1)]:
+                if i.hasEnum():
+                    return i if i.subtype_enum(j) else JSONbot()
+            return JSONTypeNumeric.from_numbers(s1.numbers.meet(s2.numbers))
 
         return super().meet_handle_rhs(s, _meetNumeric)
 
     def _join(self, s):
-        # join integer with number
+        if s.type in definitions.Jnumeric \
+                and not self.hasEnum() and not s.hasEnum():
+            n1, n2 = self.numbers, s.numbers
+            if n1.is_subset([n2]):
+                return s
+            if n2.is_subset([n1]):
+                return self
+            if n1.factor == n2.factor and n1.excluded == n2.excluded:
+                joined = n1.interval | n2.interval
+                merged = NumberSet(joined.enclosure, n1.factor, n1.excluded)
+                if joined.atomic or merged.is_subset([n1, n2]):
+                    return JSONTypeNumeric.from_numbers(merged)
         return JSONanyOf({"anyOf": [self, s]})
+
+    def _isSubtype(self, s):
+        if self.hasEnum():
+            # Already checked by isSubtype.
+            return True
+        candidates = s.anyOf if s.type == "anyOf" else [s]
+        # A set of numbers can be covered by several alternatives together.
+        return self.numbers.is_subset(
+            [i.numbers for i in candidates
+             if i.type in definitions.Jnumeric and not i.hasEnum()])
+
+    @staticmethod
+    def neg(s):
+        s = typeToConstructor[s["type"]](s)
+        if s.hasEnum():
+            raise UnsupportedNegatedNumber(schema=s)
+        negated = get_default_types_except("number", "integer")
+        negated.extend(JSONTypeNumeric.from_numbers(i)
+                       for i in s.numbers.complement())
+        return JSONanyOfFactory({"anyOf": negated})
 
 
 class JSONTypeInteger(JSONTypeNumeric):
 
-    def __init__(self, s):
-        super().__init__(s)
-        self.type = self["type"] = "integer"
-
-    def build_interval_draft4(self):
-        # min, max, and interval attributes handle
-        # exclusive min/max as well as float values
-        # of min/max.
-        # All type operations such as meet, join,
-        # and subtype should rely only on interval
-        # and min/max attributes.
-
-        if self.exclusiveMinimum:
-            if utils.is_int_equiv(self.minimum):
-                self.minimum = self.minimum + 1
-            else:
-                self.minimum = math.ceil(self.minimum)
-        elif utils.is_num(self.minimum):
-            self.minimum = math.ceil(self.minimum)
-
-        if self.exclusiveMaximum:
-            if utils.is_int_equiv(self.maximum):
-                self.maximum = self.maximum - 1
-            else:
-                self.maximum = math.floor(self.maximum)
-        elif utils.is_num(self.maximum):
-            self.maximum = math.floor(self.maximum)
-
-        self.minimum, self.maximum = utils.get_new_min_max_with_mulof(
-            self.minimum, self.maximum, self.multipleOf)
-
-        self.interval = I.closed(self.minimum, self.maximum)
-
-    def _join(self, s):
-
-        def _joinInteger(s1, s2):
-            print_db("Trying to joinInteger")
-            if s2.type == "integer":
-                ret = {}
-                if utils.are_intervals_mergable(s1.interval, s2.interval):
-                    if not s1.multipleOf and not s2.multipleOf:
-                        joined_interval = s1.interval | s2.interval
-                        if utils.is_num(joined_interval.lower):
-                            ret["minimum"] = joined_interval.lower
-                        if utils.is_num(joined_interval.upper):
-                            ret["maximum"] = joined_interval.upper
-                        return JSONTypeInteger(ret)
-                    elif (s1.multipleOf and utils.is_interval_finite(s1.interval)) or \
-                            (s2.multipleOf and utils.is_interval_finite(s2.interval)):
-                        ret = JSONanyOf({"anyOf": [s1, s2]})
-                        ret.nonTrivialJoin = True
-                        return ret
-            # elif s2.type == "anyOf":
-            #     import copy
-            #     ret = copy.deepcopy(self)
-            #     for i in s2.anyOf:
-            #         ret = ret.join(i)
-            #     return ret
-
-            print_db("NonTrivial is not set")
-            return JSONanyOf({"anyOf": [s1, s2]})
-
-        return _joinInteger(self, s)
-
-    def _isSubtype(self, s):
-
-        def _isIntegerSubtype(s1, s2):
-            if s2.type in definitions.Jnumeric:
-                if s1.hasEnum():
-                    return super(JSONTypeInteger, s1).subtype_enum(s2)
-                #
-                is_sub_interval = s1.interval in s2.interval
-                if not is_sub_interval:
-                    print_db("num__00")
-                    return False
-                #
-                if (s1.multipleOf == s2.multipleOf) \
-                        or (s1.multipleOf != None and s2.multipleOf == None) \
-                        or (s1.multipleOf != None and s2.multipleOf != None and s1.multipleOf % s2.multipleOf == 0) \
-                        or (s1.multipleOf == None and s2.multipleOf == 1):
-                    print_db("num__01")
-                    return True
-            # elif s2.type == "anyOf":
-            #     return self._isSubtype_nonTrivial(s)
-            else:
-                return False
-
-        return super().isSubtype_handle_rhs(s, _isIntegerSubtype)
-
-    def _isSubtype_nonTrivial(self, s):
-        print_db("Nontrivial Integer subtype")
-        if s.type == "anyOf":
-            intervals = []
-            interval_to_mulofs = {}
-            for num_schema in s.anyOf:
-                if num_schema.interval not in interval_to_mulofs:
-                    interval_to_mulofs[num_schema.interval] = [
-                        num_schema.multipleOf] if num_schema.multipleOf else []
-                elif num_schema.multipleOf:
-                    interval_to_mulofs[num_schema.interval].append(
-                        num_schema.multipleOf)
-
-                added = False
-                for j in list(intervals):
-                    if utils.are_intervals_mergable(num_schema.interval, j):
-                        intervals.remove(j)
-                        intervals.append((num_schema.interval | j).enclosure)
-                        added = True
-                if not added:
-                    intervals.append(num_schema.interval)
-
-            mulof = [self.multipleOf] if self.multipleOf else []
-            for x in utils.generate_range_with_multipleof(range(self.minimum, self.maximum+1), mulof, []):
-                for interv, m in interval_to_mulofs.items():
-                    if x in interv:
-                        if m:
-                            if any(x % i == 0 for i in m if i != None):
-                                break
-                        else:
-                            break
-                else:
-                    return False
-
-            return True
-
-    @staticmethod
-    def neg(s):
-        negated_ints = []
-        non_ints = boolToConstructor.get("anyOf")(
-            {"anyOf": get_default_types_except("number", "integer")})
-
-        if "minimum" in s:
-            # if "exclusiveMinimum":
-            negated_ints.append(JSONTypeInteger({"maximum": s["minimum"] - 1}))
-            # else:
-            #     negated_numbers.append(JSONTypeNumber(
-            #         {"maximum": s["minimum"], "exclusiveMaximum": True}))
-        if "maximum" in s:
-            # if "exclusiveMaximum":
-            negated_ints.append(JSONTypeInteger({"minimum": s["maximum"] + 1}))
-            # else:
-            #     negated_numbers.append(JSONTypeNumber(
-            #         {"minimum": s["maximum"], "exclusiveMinimum": True}))
-        # TODO: No handling of multipleOf at the moment.
-
-        if len(negated_ints) == 0:
-            return non_ints
-        else:
-            joined_ints = boolToConstructor.get(
-                "anyOf")({"anyOf": negated_ints})
-            return non_ints.join(joined_ints)
+    type_name = "integer"
+    base_factor = to_fraction(1)
 
 
 class JSONTypeNumber(JSONTypeNumeric):
 
-    def __init__(self, s):
-        super().__init__(s)
-        self.type = self["type"] = "number"
-
-    def build_interval_draft4(self):
-        if self.exclusiveMinimum and self.exclusiveMaximum:
-            self.interval = I.open(self.minimum, self.maximum)
-        elif self.exclusiveMinimum:
-            self.interval = I.openclosed(self.minimum, self.maximum)
-        elif self.exclusiveMaximum:
-            self.interval = I.closedopen(self.minimum, self.maximum)
-        else:
-            self.interval = I.closed(self.minimum, self.maximum)
-
-    def _join(self, s):
-
-        def _joinNumber(s1, s2):
-            if s2.type in definitions.Jnumeric:
-                ret = {}
-                if s1.interval.overlaps(s2.interval):
-                    joined_interval = s1.interval | s2.interval
-                    if utils.is_num(joined_interval.lower):
-                        ret["minimum"] = joined_interval.lower
-                        if not joined_interval.left:
-                            ret["exclusiveMinimum"] = True
-                    if utils.is_num(joined_interval.upper):
-                        ret["maximum"] = joined_interval.upper
-                        if not joined_interval.right:
-                            ret["exclusiveMaximum"] = True
-                    gcd = utils.gcd(s1.multipleOf, s2.multipleOf)
-                    if utils.is_num(gcd) and gcd != 1:
-                        ret["multipleOf"] = gcd
-                else:
-                    return JSONanyOf({"anyOf": [s1, s2]})
-
-                if s2.type == "integer":
-                    ret = JSONTypeInteger(ret)
-                    return JSONanyOf({"anyOf": [s1, ret]})
-                else:
-                    return JSONTypeNumber(ret)
-            else:
-                return JSONanyOf({"anyOf": [s1, s2]})
-
-        return _joinNumber(self, s)
-
-    def _isSubtype(self, s):
-
-        def _isNumberSubtype(s1, s2):
-            if s2.type == "number":
-                if s1.hasEnum():
-                    return super(JSONTypeNumber, s1).subtype_enum(s2)
-                is_sub_interval = s1.interval in s2.interval
-                if not is_sub_interval:
-                    print_db("num__00")
-                    return False
-                #
-                if (s1.multipleOf == s2.multipleOf) \
-                        or (s1.multipleOf != None and s2.multipleOf == None) \
-                        or (s1.multipleOf != None and s2.multipleOf != None and s1.multipleOf % s2.multipleOf == 0) \
-                        or (utils.is_int_equiv(s1.multipleOf) and s2.multipleOf == None):
-                    print_db("num__01")
-                    return True
-            elif s2.type == "integer":
-                is_sub_interval = s1.interval in s2.interval
-                if not is_sub_interval:
-                    print_db("num__02")
-                    return False
-                #
-                if utils.is_int_equiv(s1.multipleOf) and \
-                        (s2.multipleOf == None or ((s1.multipleOf != None and s2.multipleOf != None and s1.multipleOf % s2.multipleOf == 0))):
-                    print_db("num__03")
-                    return True
-            else:
-                print_db("num__04")
-                return False
-
-        return super().isSubtype_handle_rhs(s, _isNumberSubtype)
-
-    @staticmethod
-    def neg(s):
-        negated_numbers = []
-        non_numbers = boolToConstructor.get("anyOf")(
-            {"anyOf": get_default_types_except("number", "integer")})
-
-        if "minimum" in s:
-            if "exclusiveMinimum":
-                negated_numbers.append(
-                    JSONTypeNumber({"maximum": s["minimum"]}))
-            else:
-                negated_numbers.append(JSONTypeNumber(
-                    {"maximum": s["minimum"], "exclusiveMaximum": True}))
-        if "maximum" in s:
-            if "exclusiveMaximum":
-                negated_numbers.append(
-                    JSONTypeNumber({"minimum": s["maximum"]}))
-            else:
-                negated_numbers.append(JSONTypeNumber(
-                    {"minimum": s["maximum"], "exclusiveMinimum": True}))
-        # TODO: No handling of multipleOf at the moment.
-
-        if len(negated_numbers) == 0:
-            return non_numbers
-        else:
-            joined_numbers = boolToConstructor.get(
-                "anyOf")({"anyOf": negated_numbers})
-            return non_numbers.join(joined_numbers)
+    type_name = "number"
 
 
 class JSONTypeBoolean(JSONschema):
@@ -779,17 +547,19 @@ class JSONTypeBoolean(JSONschema):
 
     def _isSubtype(self, s):
 
-        def _isBooleanSubtype(self, s2):
-            if s2.type == "boolean":
-                return True
-            else:
-                return False
+        # Several alternatives can cover both values together.
+        candidates = s.anyOf if s.type == "anyOf" else [s]
+        covered = set()
+        for i in candidates:
+            if i.type == "boolean":
+                covered.update(i.values())
+        return covered.issuperset(self.values())
 
-        return super().isSubtype_handle_rhs(s, _isBooleanSubtype)
+    def values(self):
+        return self.enum if self.hasEnum() else [True, False]
 
     @staticmethod
     def neg(s):
-        negated_boolean = []
         non_boolean = boolToConstructor.get("anyOf")(
             {"anyOf": get_default_types_except("boolean")})
         
@@ -839,6 +609,15 @@ class JSONTypeNull(JSONschema):
             {"anyOf": get_default_types_except("null")})
 
 
+def to_checker(s):
+    ''' Normalize boolean schemas, e.g., of additionalProperties. '''
+    if is_top(s):
+        return JSONtop()
+    if is_bot(s):
+        return JSONbot()
+    return s
+
+
 class JSONTypeArray(JSONschema):
 
     def __init__(self, s):
@@ -846,149 +625,69 @@ class JSONTypeArray(JSONschema):
         self.type = self["type"] = "array"
         self.minItems = self.get("minItems", 0)
         self.maxItems = self.get("maxItems", I.inf)
-        self.items_ = self.get("items", JSONtop())
-        self.additionalItems = self.get("additionalItems", True)
         self.uniqueItems = self.get("uniqueItems", False)
 
-    def compute_actual_maxItems(self):
-        if utils.is_list(self.items_) and is_bot(self.additionalItems):
-            new_max = min(self.maxItems, len(self.items_))
-            if new_max != self.maxItems:
-                self.maxItems = new_max
-
-    def _isUninhabited(self):
-        return (self.minItems > self.maxItems) or \
-            (utils.is_list(self.items_) and self.additionalItems ==
-             False and self.minItems > len(self.items_)) or \
-            (utils.is_list(self.items_) and len(self.items_) == 0)
+        # The first items may have individual schemas.
+        items = self.get("items", JSONtop())
+        if utils.is_list(items):
+            self.first_items = [to_checker(i) for i in items]
+            self.other_items = to_checker(self.get("additionalItems", True))
+        else:
+            self.first_items = []
+            self.other_items = to_checker(items)
 
     def updateInternalState(self):
-        self.compute_actual_maxItems()
+        # Arrays must end before the first impossible item.
+        for i in range(len(self.first_items) + 1):
+            if is_bot(self.item_at(i)):
+                self.maxItems = min(self.maxItems, i)
+                break
         self.interval = I.closed(self.minItems, self.maxItems)
-        if utils.is_list(self.items_) and len(self.items_) == self.maxItems:
-            self.additionalItems = False
+
+    def item_at(self, i):
+        return self.first_items[i] if i < len(self.first_items) \
+            else self.other_items
+
+    def _isUninhabited(self):
+        return self.minItems > self.maxItems
 
     def _meet(self, s):
 
         def _meetArray(s1, s2):
-            if s2.type == "array":
-                # ret = {}
-                # ret["type"] = "array"
-                # ret["minItems"] = max(s1.minItems, s2.minItems)
-                # ret["maxItems"] = min(s1.maxItems, s2.maxItems)
-                # ret["uniqueItems"] = s1.uniqueItems or s2.uniqueItems
-                ret = JSONTypeArray({})
-                # ret["type"] = "array"
-                ret.minItems = max(s1.minItems, s2.minItems)
-                ret.maxItems = min(s1.maxItems, s2.maxItems)
-                ret.uniqueItems = s1.uniqueItems or s2.uniqueItems
-
-                def meet_arrayItems_dict_list(s1, s2, ret):
-                    assert utils.is_dict(s1.items_) and utils.is_list(
-                        s2.items_), "Violating meet_arrayItems_dict_list condition: 's1.items is dict' and 's2.items is list'"
-
-                    itms = []
-                    for i in s2.items_:
-                        r = i.meet(s1.items_)
-                        if not (is_bot(r) or r.isUninhabited()):
-                            itms.append(r)
-                        else:
-                            break
-
-                    ret.items_ = itms
-
-                    if s2.additionalItems == True:
-                        ret.additionalItems = copy.deepcopy(s1.items_)
-                    elif s2.additionalItems == False:
-                        ret.additionalItems = False
-                    elif utils.is_dict(s2.additionalItems):
-                        addItms = s2.additionalItems.meet(s1.items_)
-                        ret.additionalItems = False if is_bot(
-                            addItms) else addItms
-                    return ret
-
-                if utils.is_dict(s1.items_):
-
-                    if utils.is_dict(s2.items_):
-                        ret.items = s1.items_.meet(s2.items_)
-
-                    elif utils.is_list(s2.items_):
-                        ret = meet_arrayItems_dict_list(s1, s2, ret)
-
-                elif utils.is_list(s1.items_):
-
-                    if utils.is_dict(s2.items_):
-                        ret = meet_arrayItems_dict_list(s2, s1, ret)
-
-                    elif utils.is_list(s2.items_):
-                        self_len = len(s1.items_)
-                        s_len = len(s2.items_)
-
-                        def meet_arrayAdditionalItems_list_list(s1, s2):
-                            if utils.is_bool(s1.additionalItems) and utils.is_bool(s2.additionalItems):
-                                ad = s1.additionalItems and s2.additionalItems
-                            elif utils.is_dict(s1.additionalItems):
-                                ad = s1.additionalItems.meet(
-                                    s2.additionalItems)
-                            elif utils.is_dict(s2.additionalItems):
-                                ad = s2.additionalItems.meet(
-                                    s1.additionalItems)
-                            return False if is_bot(ad) else ad
-
-                        def meet_array_longlist_shorterlist(s1, s2, ret):
-                            s1_len = len(s1.items_)
-                            s2_len = len(s2.items_)
-                            assert s1_len > s2_len, "Violating meet_array_longlist_shorterlist condition: 's1.len > s2.len'"
-                            itms = []
-                            for i, j in zip(s1.items_, s2.items_):
-                                r = i.meet(j)
-                                if not (is_bot(r) or r.isUninhabited()):
-                                    itms.append(r)
-                                else:
-                                    ad = False
-                                    break
-                            else:
-                                for i in range(s2_len, s1_len):
-                                    r = s1.items_[i].meet(s2.additionalItems)
-                                    if not (is_bot(r) or r.isUninhabited()):
-                                        itms.append(r)
-                                    else:
-                                        ad = False
-                                        break
-                                else:
-                                    ad = meet_arrayAdditionalItems_list_list(
-                                        s1, s2)
-
-                            ret.additionalItems = ad
-                            ret.items_ = itms
-                            return ret
-
-                        if self_len == s_len:
-                            itms = []
-                            for i, j in zip(s1.items_, s2.items_):
-                                r = i.meet(j)
-                                if not (is_bot(r) or r.isUninhabited()):
-                                    itms.append(r)
-                                else:
-                                    ad = False
-                                    break
-                            else:
-                                ad = meet_arrayAdditionalItems_list_list(
-                                    s1, s2)
-
-                            ret.additionalItems = ad
-                            ret.items_ = itms
-
-                        elif self_len > s_len:
-                            ret = meet_array_longlist_shorterlist(s1, s2, ret)
-
-                        elif self_len < s_len:
-                            ret = meet_array_longlist_shorterlist(s2, s1, ret)
-                ret.updateInternalState()
-                return ret
-
-            else:
+            if s2.type != "array":
                 return JSONbot()
+
+            ret = {}
+            mn = max(s1.minItems, s2.minItems)
+            mx = min(s1.maxItems, s2.maxItems)
+            if s1.uniqueItems or s2.uniqueItems:
+                ret["uniqueItems"] = True
+
+            first_items = []
+            for i in range(max(len(s1.first_items), len(s2.first_items))):
+                if i >= mx:
+                    break
+                item = s1.item_at(i).meet(s2.item_at(i))
+                if is_bot(item):
+                    mx = i
+                    break
+                first_items.append(item)
+
+            if mx > len(first_items):
+                other_items = s1.other_items.meet(s2.other_items)
+                if is_bot(other_items):
+                    mx = len(first_items)
+                elif not is_top(other_items):
+                    ret["additionalItems" if first_items
+                        else "items"] = other_items
+            if first_items:
+                ret["items"] = first_items
+
+            if mn > 0:
+                ret["minItems"] = mn
+            if mx != I.inf:
+                ret["maxItems"] = mx
+            return JSONTypeArray(ret)
 
         return super().meet_handle_rhs(s, _meetArray)
 
@@ -997,141 +696,32 @@ class JSONTypeArray(JSONschema):
         def _isArraySubtype(s1, s2):
             if s2.type != "array":
                 return False
-            if s1.hasEnum():
-                return super(JSONTypeArray, s1).subtype_enum(s2)
-            #
-            # -- minItems and maxItems
-            is_sub_interval = s1.interval in s2.interval
-            if not is_sub_interval:
-                print_db("__01__")
+            if s1.interval not in s2.interval:
+                print_db("array__length")
                 return False
-            #
-            # -- uniqueItemsue
-            # TODO Double-check. Could be more subtle?
-            if not s1.uniqueItems and s2.uniqueItems:
-                print_db("__02__")
+            if s2.uniqueItems and not s1.uniqueItems and s1.maxItems > 1:
+                print_db("array__unique")
                 return False
-            #
-            # -- items = {not empty}
-            # no need to check additionalItems
-            if utils.is_dict(s1.items_):
-                if utils.is_dict(s2.items_):
-                    print_db(s1.items_)
-                    print_db(s2.items_)
-                    if s1.items_.isSubtype(s2.items_):
-                        print_db("__05__")
-                        return True
-                    else:
-                        print_db("__06__")
-                        return False
-                elif utils.is_list(s2.items_):
-                    if s2.additionalItems == False:
-                        print_db("__07__")
-                        return False
-                    elif s2.additionalItems == True:
-                        for i in s2.items_:
-                            if not s1.items_.isSubtype(i):
-                                print_db("__08__")
-                                return False
-                        print_db("__09__")
-                        return True
-                    elif utils.is_dict(s2.additionalItems):
-                        for i in s2.items_:
-                            if not s1.items_.isSubtype(i):
-                                print_db("__10__")
-                                return False
-                        print_db(type(s1.items_), s1.items_)
-                        print_db(type(s2.additionalItems),
-                                 s2.additionalItems)
-                        if s1.items_.isSubtype(s2.additionalItems):
-                            print_db("__11__")
-                            return True
-                        else:
-                            print_db("__12__")
-                            return False
-            #
-            elif utils.is_list(s1.items_):
-                print_db("lhs is list")
-                if utils.is_dict(s2.items_):
-                    if s1.additionalItems == False:
-                        for i in s1.items_:
-                            if not i.isSubtype(s2.items_):
-                                print_db("__13__")
-                                return False
-                        print_db("__14__")
-                        return True
-                    elif s1.additionalItems == True:
-                        for i in s1.items_:
-                            if not i.isSubtype(s2.items_):
-                                return False
-                            # since s1.additional items is True,
-                            # then TOP should also be a subtype of
-                            # s2.items
-                        if JSONtop().isSubtype(s2.items_):
-                            return True
-                        return False
-                    elif utils.is_dict(s1.additionalItems):
-                        for i in s1.items_:
-                            if not i.isSubtype(s2.items_):
-                                return False
-                        if s1.additionalItems.isSubtype(s2.items_):
-                            return True
-                        else:
-                            return False
-                # now lhs and rhs are lists
-                elif utils.is_list(s2.items_):
-                    print_db("lhs & rhs are lists")
-                    len1 = len(s1.items_)
-                    len2 = len(s2.items_)
-                    for i, j in zip(s1.items_, s2.items_):
-                        if not i.isSubtype(j):
-                            return False
-                    if len1 == len2:
-                        print_db("len1 == len2")
-                        if s1.additionalItems == s2.additionalItems:
-                            return True
-                        elif s1.additionalItems == True and s2.additionalItems == False:
-                            return False
-                        elif s1.additionalItems == False and s2.additionalItems == True:
-                            return True
-                        else:
-                            return s1.additionalItems.isSubtype(s2.additionalItems)
-                    elif len1 > len2:
-                        diff = len1 - len2
-                        for i in range(len1-diff, len1):
-                            if s2.additionalItems == False:
-                                return False
-                            elif s2.additionalItems == True:
-                                return True
-                            elif not s1.items_[i].isSubtype(s2.additionalItems):
-                                print_db("9999")
-                                return False
-                        print_db("8888")
-                        return True
-                    else:  # len2 > len 1
-                        diff = len2 - len1
-                        for i in range(len2 - diff, len2):
-                            if s1.additionalItems == False:
-                                return True
-                            elif s1.additionalItems == True:
-                                return False
-                            elif not s1.additionalItems.isSubtype(s2.items_[i]):
-                                return False
-                        return s1.additionalItems.isSubtype(s2.additionalItems)
+            # One more, to also compare the schemas of all other items.
+            positions = max(len(s1.first_items), len(s2.first_items)) + 1
+            return all(s1.item_at(i).isSubtype(s2.item_at(i))
+                       for i in range(positions) if i < s1.maxItems)
 
         return super().isSubtype_handle_rhs(s, _isArraySubtype)
 
     @staticmethod
     def neg(s):
-        # for k, default in JSONTypeArray.kw_defaults.items():
-        #     if s.__getattr__(k) != default:
-        #         break
-        # else:
-        if s.keys() & definitions.JtypesToKeywords['array']:
+        s = JSONTypeArray(s)
+        if s.uniqueItems or not all(map(is_top, s.first_items)) \
+                or not (is_top(s.other_items) or is_bot(s.other_items)):
             raise UnsupportedNegatedArray(schema=s)
-        else: 
-             return boolToConstructor.get("anyOf")(
-            {"anyOf": get_default_types_except("array")})
+
+        negated = get_default_types_except("array")
+        if s.minItems > 0:
+            negated.append(JSONTypeArray({"maxItems": s.minItems - 1}))
+        if s.maxItems != I.inf:
+            negated.append(JSONTypeArray({"minItems": s.maxItems + 1}))
+        return JSONanyOfFactory({"anyOf": negated})
 
 
 class JSONTypeObject(JSONschema):
@@ -1139,336 +729,200 @@ class JSONTypeObject(JSONschema):
     def __init__(self, s):
         super().__init__(s)
         self.type = self["type"] = "object"
-        self.properties = self.get("properties", {})
-        self.additionalProperties = self.get("additionalProperties", JSONtop())
-        self.required = self.get("required", [])
+        self.properties = {k: to_checker(v)
+                           for k, v in self.get("properties", {}).items()}
+        self.additionalProperties = to_checker(
+            self.get("additionalProperties", True))
+        self.required = set(self.get("required", []))
         self.minProperties = self.get("minProperties", 0)
         self.maxProperties = self.get("maxProperties", I.inf)
-        self.patternProperties = {}
-        if "patternProperties" in self:
-            for k, v in self["patternProperties"].items():
-                self.patternProperties[utils.regex_unanchor(k)] = v
+        self.patternProperties = [
+            (regex.from_json_pattern(k), to_checker(v))
+            for k, v in self.get("patternProperties", {}).items()]
 
-    def compute_actual_min_max_Properties(self):
+    def schemas_for_key(self, key):
+        ''' All the schemas that the value of a property has to adhere to. '''
+        ret = [v for pattern, v in self.patternProperties
+               if regex.matches(pattern, key)]
+        if key in self.properties:
+            ret.append(self.properties[key])
+        return ret or [self.additionalProperties]
 
-        new_min = max(self.minProperties, len(self.required))
-        if new_min != self.minProperties:
-            self.minProperties = new_min
-
-        # if is_bot(self.additionalProperties): # This is wrong because of patternProperties
-        #     new_max = min(self.maxProperties, len(self.properties))
-        #     if new_max != self.maxProperties:
-        #         self.maxProperties = new_max
-
-    def _isUninhabited(self):
-
-        def required_is_uninhabited(s):
-            ''' checks if every required key is actually allowed 
-                by the key restrictions '''
-            if s.additionalProperties:
-                return False
-
-            for k in s.required:
-                if not k in s.properties.keys():
-                    for k_ in s.patternProperties.keys():
-                        if utils.regex_matches_string(k_, k):
-                            break
-                    else:
-                        # here, inner loop finished and key was not found;
-                        # so it is uninhabited because a required key is not allowed
-                        return True
-
-            return False
-
-        return self.minProperties > self.maxProperties \
-            or len(self.required) > self.maxProperties \
-            or required_is_uninhabited(self)
+    def schema_for_key(self, key):
+        return JSONallOfFactory({"allOf": self.schemas_for_key(key)})
 
     def updateInternalState(self):
-        self.compute_actual_min_max_Properties()
+        self.minProperties = max(self.minProperties, len(self.required))
+        if is_bot(self.additionalProperties) \
+                and all(is_bot(v) for _, v in self.patternProperties):
+            # Only the explicitly listed properties can occur.
+            possible = [k for k in self.properties
+                        if not is_bot(self.schema_for_key(k))]
+            self.maxProperties = min(self.maxProperties, len(possible))
         self.interval = I.closed(self.minProperties, self.maxProperties)
-        if len(self.properties) == self.maxProperties \
-                or len(self.patternProperties) == self.maxProperties \
-                or (len(self.properties) + len(self.patternProperties)) == self.maxProperties:
-            self.additionalProperties = False
-        #
-        # if self.patternProperties != self.kw_defaults["patternProperties"]:
-        #     p = {}
-        #     for k in list(self.patternProperties.keys()):
-        #         v = self.patternProperties.pop(k)
-        #         new_k = utils.regex_unanchor(k)
-        #         p[new_k] = v
-        #     for k in p.keys():
-        #         self.patternProperties[k] = p[k]
+        self.uninhabited = self.minProperties > self.maxProperties \
+            or any(is_bot(self.schema_for_key(k)) for k in self.required)
+
+    def _isUninhabited(self):
+        return self.uninhabited
 
     def _meet(self, s):
 
         def _meetObject(s1, s2):
-            if s2.type == "object":
-                ret = JSONTypeObject({})
-                ret.required = list(set(s1.required).union(s2.required))
-                ret.minProperties = max(s1.minProperties, s2.minProperties)
-                ret.maxProperties = min(s1.maxProperties, s2.maxProperties)
-                #
-                if utils.is_bool(s1.additionalProperties) and utils.is_bool(s2.additionalProperties):
-                    ad = s1.additionalProperties and s2.additionalProperties
-                elif utils.is_dict(s1.additionalProperties):
-                    ad = s1.additionalProperties.meet(
-                        s2.additionalProperties)
-                elif utils.is_dict(s2.additionalProperties):
-                    ad = s2.additionalProperties.meet(
-                        s1.additionalProperties)
-                ret.additionalProperties = False if is_bot(ad) else ad
-                #
-                # For meet of properties and patternProperties,
-                # no need to check whether a key is valid against  patternProperties of the other schema
-                # or to calculate intersections among patternProperties of both schemas
-                # cuz the validator takes care of this during validation of actual instances.
-                # For efficiency, we just include all key in properties and patternProperties of both schemas.
-                # We only have to handle exactly matching keys in both properties and patternProperties.
-                #
-                properties = {}
-                for k in s1.properties.keys():
-                    if k in s2.properties.keys():
-                        properties[k] = s1.properties[k].meet(s2.properties[k])
-                    else:
-                        properties[k] = s1.properties[k]
-                for k in s2.properties.keys():
-                    if k not in s1.properties.keys():
-                        properties[k] = s2.properties[k]
-                ret.properties = properties
-                #
-                pProperties = {}
-                for k in s1.patternProperties.keys():
-                    if k in s2.patternProperties.keys():
-                        pProperties[k] = s1.patternProperties[k].meet(
-                            s2.patternProperties[k])
-                    else:
-                        pProperties[k] = s1.patternProperties[k]
-                for k in s2.patternProperties.keys():
-                    if k not in s1.patternProperties.keys():
-                        pProperties[k] = s2.patternProperties[k]
-                ret.patternProperties = pProperties
-                #
-                ret.updateInternalState()
-                return ret
-            else:
+            if s2.type != "object":
                 return JSONbot()
 
+            ret = {}
+            required = s1.required | s2.required
+            if required:
+                ret["required"] = sorted(required)
+            mn = max(s1.minProperties, s2.minProperties)
+            if mn > len(required):
+                ret["minProperties"] = mn
+            mx = min(s1.maxProperties, s2.maxProperties)
+            if mx != I.inf:
+                ret["maxProperties"] = mx
+
+            # The schemas of all matching patterns apply in addition to those
+            # of properties, so they can simply be merged. But a property that
+            # is only known to one side can be an additional one to the other.
+            properties = {}
+            for k in [*s1.properties,
+                      *(k for k in s2.properties if k not in s1.properties)]:
+                properties[k] = s1.schema_for_key(k).meet(s2.schema_for_key(k))
+
+            patterns = {}
+            for i, j in [(s1, s2), (s2, s1)]:
+                for k, v in i.get("patternProperties", {}).items():
+                    v = to_checker(v)
+                    patterns[k] = patterns[k].meet(v) if k in patterns else v
+
+            additional = s1.additionalProperties.meet(s2.additionalProperties)
+            if set(s1.get("patternProperties", {})) \
+                    != set(s2.get("patternProperties", {})):
+                # A key matching a pattern of only one side is an additional
+                # property of the other one.
+                if not is_top(s1.additionalProperties) \
+                        or not is_top(s2.additionalProperties):
+                    patterns = {}
+                    for keys, keys1, keys2 in _partition_keys(s1, s2):
+                        if keys1 or keys2:
+                            pattern = regex.to_json_pattern(
+                                regex.from_automaton(keys))
+                            patterns[pattern] = \
+                                s1.schema_for_patterns(keys1).meet(
+                                    s2.schema_for_patterns(keys2))
+
+            if properties:
+                ret["properties"] = properties
+            if patterns:
+                ret["patternProperties"] = patterns
+            if is_bot(additional):
+                ret["additionalProperties"] = False
+            elif not is_top(additional):
+                ret["additionalProperties"] = additional
+            return JSONTypeObject(ret)
+
         return super().meet_handle_rhs(s, _meetObject)
+
+    def schema_for_patterns(self, indices):
+        ''' The schema of properties that are not listed explicitly, and
+            whose key matches exactly the patterns with the given indices. '''
+        if not indices:
+            return self.additionalProperties
+        return JSONallOfFactory(
+            {"allOf": [self.patternProperties[i][1] for i in indices]})
 
     def _isSubtype(self, s):
 
         def _isObjectSubtype(s1, s2):
-            ''' The general intuition is that a json object with more keys is more restrictive 
-                than a similar object with fewer keys. 
-
-                E.g.: if corresponding keys have same schemas, then 
-                {name: {..}, age: {..}} <: {name: {..}}
-                {name: {..}, age: {..}} />: {name: {..}}
-
-                So the subtype checking is divided into two major parts:
-                I) lhs keys/patterns/additional should be a superset of rhs
-                II) schemas of comparable keys should have lhs <: rhs
-            '''
+            ''' Each key that can occur on the lhs must have a schema that is a
+                subtype of all the schemas for this key on the rhs. '''
             if s2.type != "object":
                 return False
-            if s1.hasEnum():
-                return super(JSONTypeObject, s1).subtype_enum(s2)
-            # Check properties range
-            is_sub_interval = s1.interval in s2.interval
-            if not is_sub_interval:
-                print_db(s1.interval, s1)
-                print_db(s2.interval, s2)
-                print_db("__00__")
+            if not s1.required.issuperset(s2.required):
+                print_db("object__required")
                 return False
-            #
-            # else:
-            #     # If ranges are ok, check another trivial case of almost identical objects.
-            #     # This is some sort of performance heuristic.
-            #     if set(s1.required).issuperset(s2.required) \
-            #         and s1.properties == s2.properties \
-            #         and s1.patternProperties == s2.patternProperties \
-            #         and (s1.additionalProperties == s2.additionalProperties
-            #              or (utils.is_dict(s1.additionalProperties)
-            #                  and s1.additionalProperties.isSubtype(s2.additionalProperties))):
-            #         print_db("__01__")
-            #         return True
-            # #
-
-            def get_schema_for_key(k, s):
-                ''' Searches for matching key and get the corresponding schema(s).
-                    Returns iterable because if a key matches more than one pattern, 
-                    that key schema has to match all corresponding patterns schemas.
-                '''
-                if k in s.properties.keys():
-                    return [s.properties[k]]
-                else:
-                    ret = []
-                    for k_ in s.patternProperties.keys():
-                        if utils.regex_matches_string(k_, k):
-                            # in case a key has to be checked against patternProperties,
-                            # it has to adhere to all schemas which have pattern matching the key.
-                            ret.append(s.patternProperties[k_])
-                    if ret:
-                        return ret
-
-                return [s.additionalProperties]
-
-            # Check that required keys satisfy subtyping.
-            # lhs required keys should be superset of rhs required keys.
-            if not set(s1.required).issuperset(s2.required):
-                print_db("__02__")
+            if s1.interval not in s2.interval:
+                print_db("object__size")
                 return False
-            # If required keys are properly defined, check their corresponding
-            # schemas and make sure they are subtypes.
-            # This is required because you could have a required key which does not
-            # have an explicit schema defined by the json object.
 
-            else:
-                for k in set(s1.required).intersection(s2.required):
-                    for lhs_ in get_schema_for_key(k, s1):
-                        for rhs_ in get_schema_for_key(k, s2):
-                            if lhs_:
-                                if rhs_:
-                                    if not lhs_.isSubtype(rhs_):
-                                        print_db(k, "LHS", lhs_, "RHS", rhs_)
-                                        print_db("!!__03__")
-                                        return False
-                                else:
-                                    print_db("__04__")
-                                    return False
+            def is_key_subtype(lhs, rhs):
+                return all(lhs.isSubtype(i) for i in rhs)
 
-            extra_keys_on_rhs = set(s2.properties.keys()).difference(
-                s1.properties.keys())
-            for k in extra_keys_on_rhs.copy():
-                if all(map(is_top, get_schema_for_key(k, s2))):
-                    extra_keys_on_rhs.remove(k)
-                    continue
-                for k_ in s1.patternProperties.keys():
-                    if utils.regex_matches_string(k_, k):
-                        extra_keys_on_rhs.remove(k)
-            # if extra_keys_on_rhs:
-                # if not s1.additionalProperties:
-                #     print_db("?__05__")
-                #     return False
-                # else:
-            for k in extra_keys_on_rhs:
-                if is_bot(s1.additionalProperties):
-                    continue
-                elif is_top(s1.additionalProperties):
-                    print_db("__06__")
-                    return False
-                # for s in get_schema_for_key(k, s1):
-                #     if not is_bot(s):
-                #         continue
-                #     elif is_bot(s2.):
-                #         return False
-                    # print("-->", s)
-                    # if is_top(s) and not is_top(s2.properties[k]) or not s.isSubtype(s2.properties[k]):
-                    #     print_db("__06__")
-                    #     return False
-
-            extra_patterns_on_rhs = set(s2.patternProperties.keys()).difference(
-                s1.patternProperties.keys())
-            for k in extra_patterns_on_rhs.copy():
-                for k_ in s1.patternProperties.keys():
-                    if utils.regex_isSubset(k, k_):
-                        extra_patterns_on_rhs.remove(k)
-            if extra_patterns_on_rhs:
-                if not s1.additionalProperties:
-                    print_db("__07__")
-                    return False
-                else:
-                    for k in extra_patterns_on_rhs:
-                        if not s1.additionalProperties.isSubtype(s2.patternProperties[k]):
-                            try:  # means regex k is infinite
-                                parse(k).cardinality()
-                            except OverflowError:
-                                print_db("__08__")
-                                return False
-            #
-            # missing_props_from_lhs = set(
-            #     s2.properties.keys()) - set(s1.properties.keys())
-            # for k in missing_props_from_lhs:
-            #     for k_ in s1.patternProperties.keys():
-            #         if utils.regex_matches_string(k_, k):
-            #             if not s1.patternProperties[k_].isSubtype(s2.properties[k]):
-            #                 return False
-
-                        # Now, lhs has a patternProperty which is subtype of a property on the rhs.
-                        # Ideally, at this point, I'd like to check that EVERY property matched by
-                        # this pattern also exist on the rhs.
-                        # from greenery.lego import parse
-                        # p = parse(k_)
-                        # try:
-                            # p.cardinality
-
-            # first, matching properties should be subtype pairwise
-            unmatched_lhs_props_keys = set(s1.properties.keys())
-            for k in s1.properties.keys():
-                if k in s2.properties.keys():
-                    unmatched_lhs_props_keys.discard(k)
-                    if not s1.properties[k].isSubtype(s2.properties[k]):
-                        return False
-                # for the remaining keys, make sure they either don't exist
-                # in rhs or if they, then their schemas should be sub-type
-                else:
-                    for k_ in s2.patternProperties:
-                        # if utils.regex_isSubset(k, k_):
-                        if utils.regex_matches_string(k_, k):
-                            unmatched_lhs_props_keys.discard(k)
-                            if not s1.properties[k].isSubtype(s2.patternProperties[k_]):
-                                return False
-
-            # second, matching patternProperties should be subtype pairwise
-            unmatched_lhs_pProps_keys = set(s1.patternProperties.keys())
-            for k in s1.patternProperties.keys():
-                for k_ in s2.patternProperties.keys():
-                    if utils.regex_isSubset(k_, k):
-                        unmatched_lhs_pProps_keys.discard(k)
-                        if not s1.patternProperties[k].isSubtype(s2.patternProperties[k_]):
-                            return False
-            # third,
-
-            # fourth,
-            if s2.additionalProperties == True:
+            if not all(is_key_subtype(s1.schema_for_key(k),
+                                      s2.schemas_for_key(k))
+                       for k in s1.required):
+                print_db("object__required_schema")
+                return False
+            if s1.maxProperties <= len(s1.required):
+                # There is no room for any optional property.
                 return True
-            elif s2.additionalProperties == False:
-                if s1.additionalProperties == True:
+
+            if not all(is_key_subtype(s1.schema_for_key(k),
+                                      s2.schemas_for_key(k))
+                       for k in {*s1.properties, *s2.properties}):
+                print_db("object__properties")
+                return False
+            for _, keys1, keys2 in _partition_keys(s1, s2):
+                if not s1.schema_for_patterns(keys1).isSubtype(
+                        s2.schema_for_patterns(keys2)):
+                    print_db("object__other_properties")
                     return False
-                elif unmatched_lhs_props_keys or unmatched_lhs_pProps_keys:
-                    return False
-                else:
-                    return True
-            else:
-                for k in unmatched_lhs_props_keys:
-                    if not s1.properties[k].isSubtype(s2.additionalProperties):
-                        return False
-                for k in unmatched_lhs_pProps_keys:
-                    if not s1.patternProperties[k].isSubtype(s2.additionalProperties):
-                        return False
-                if s1.additionalProperties == True:
-                    return False
-                elif s1.additionalProperties == False:
-                    return True
-                else:
-                    return s1.additionalProperties.isSubtype(s2.additionalProperties)
+            return True
 
         return super().isSubtype_handle_rhs(s, _isObjectSubtype)
 
     @staticmethod
     def neg(s):
-        # for k, default in JSONTypeObject.kw_defaults.items():
-        #     if s.__getattr__(k) != default:
-        #         break
-        # else:
-        if s.keys() & definitions.JtypesToKeywords['object']:
+        s = JSONTypeObject(s)
+        if s.patternProperties or not is_top(s.additionalProperties):
             raise UnsupportedNegatedObject(schema=s)
-        else: 
-             return boolToConstructor.get("anyOf")(
-            {"anyOf": get_default_types_except("object")})
 
+        negated = get_default_types_except("object")
+        if s.get("minProperties", 0) > 0:
+            negated.append(
+                JSONTypeObject({"maxProperties": s["minProperties"] - 1}))
+        if "maxProperties" in s:
+            negated.append(
+                JSONTypeObject({"minProperties": s["maxProperties"] + 1}))
+        for k in sorted(s.required):
+            negated.append(JSONTypeObject({"properties": {k: JSONbot()}}))
+        for k, v in s.properties.items():
+            if not is_top(v):
+                negated.append(JSONTypeObject(
+                    {"properties": {k: negate(v)}, "required": [k]}))
+        return JSONanyOfFactory({"anyOf": negated})
+
+
+def _partition_keys(s1, s2):
+    ''' Partition the keys that are not in properties of s1 or s2 by the
+        patterns they match. Yields an automaton for the keys together with
+        the indices of the matching patternProperties of s1 and s2. '''
+
+    if not s1.patternProperties and not s2.patternProperties:
+        return [(None, (), ())]
+
+    keys = regex.to_automaton(None)
+    names = {*s1.properties, *s2.properties}
+    if names:
+        keys = keys.difference(regex.to_automaton(
+            "|".join(map(regex.literal, sorted(names)))))
+    parts = [(keys, (), ())]
+    for side, s in enumerate((s1, s2)):
+        for i, (pattern, _) in enumerate(s.patternProperties):
+            pattern = regex.to_automaton(pattern)
+            refined = []
+            for keys, *indices in parts:
+                without = keys.difference(pattern)
+                if not without.empty():
+                    refined.append((without, *indices))
+                matching = keys & pattern
+                if not matching.empty():
+                    indices[side] += (i,)
+                    refined.append((matching, *indices))
+            parts = refined
+    return parts
 
 
 def JSONanyOfFactory(s):
@@ -1484,8 +938,10 @@ class JSONanyOf(JSONschema):
     def __init__(self, s):
         super().__init__(s)
         self.type = "anyOf"
-        self.anyOf = self.get("anyOf")
-        self.nonTrivialJoin = False
+        # Flatten nested alternatives.
+        self.anyOf = self["anyOf"] = list(itertools.chain.from_iterable(
+            i.anyOf if isinstance(i, JSONanyOf) else [i]
+            for i in self.get("anyOf")))
 
     # def __eq__(self, other):
     #     ''' This is some sort of hack to compare two anyOf schemas for equality
@@ -1497,12 +953,6 @@ class JSONanyOf(JSONschema):
     #         return set(tuple(sorted(d.items())) for d in self.anyOf) == set(tuple(sorted(d.items())) for d in other.anyOf)
     #     else:
     #         return super().__eq__(other)
-
-    def updateInternalState(self):
-        for d_i in self.anyOf:
-            if "anyOf" in d_i.keys():
-                self.anyOf.extend(d_i.get("anyOf"))
-                self.anyOf.remove(d_i)
 
     def _isUninhabited(self):
         return all(is_bot(i) for i in self.anyOf)
@@ -1527,23 +977,17 @@ class JSONanyOf(JSONschema):
             return JSONbot()
 
     def _join(self, s):
-        ret = []
         if s.type == "anyOf":
             return JSONanyOfFactory({"anyOf": self.anyOf + s.anyOf})
-        else:
-            for i in self.anyOf:
-                if i.type == s.type:
-                    t = i.join(s)
-                    if t.type != "anyOf":
-                        # successful join, add new result and terminate
-                        self.anyOf.remove(i)
-                        self.anyOf.append(t)
-                        break
-            else:
-                # loop exited normally without breaking
-                # so add the single schema manually
-                self.anyOf.append(s)
-            return self
+
+        # Operands may be shared, so do not modify them.
+        for index, i in enumerate(self.anyOf):
+            t = i.join(s)
+            if t.type != "anyOf":
+                # Successful join. The result may be joinable with others.
+                others = self.anyOf[:index] + self.anyOf[index + 1:]
+                return JSONanyOf({"anyOf": others}).join(t) if others else t
+        return JSONanyOf({"anyOf": self.anyOf + [s]})
 
     def _isSubtype(self, s):
 
@@ -1590,6 +1034,17 @@ boolToConstructor = {
     "anyOf": JSONanyOfFactory,
     "allOf": JSONallOfFactory
 }
+
+
+def negate(s):
+    ''' The complement of a schema with embedded checkers. '''
+    if is_top(s):
+        return JSONbot()
+    if is_bot(s):
+        return JSONtop()
+    if s.type == "anyOf":
+        return JSONallOfFactory({"allOf": [negate(i) for i in s.anyOf]})
+    return typeToConstructor[s.type].neg(s)
 
 
 def get_default_types_except(*args):
