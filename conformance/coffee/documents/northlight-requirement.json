@@ -1,0 +1,153 @@
+{
+  "requirementInfo": {
+    "issuer": "Northlight",
+    "code": "NL 300",
+    "edition": "A",
+    "issuedOn": "2030-01-21",
+    "title": "House coffee",
+    "version": "1.0",
+    "state": "active"
+  },
+  "coffee": {
+    "species": "arabica",
+    "label": {
+      "scheme": "cultivar",
+      "code": "bourbon"
+    },
+    "otherLabels": [
+      {
+        "scheme": "Northlight",
+        "code": "NL 300"
+      }
+    ],
+    "process": "washed"
+  },
+  "roast": {
+    "style": "filter",
+    "settings": {
+      "charge": {
+        "unit": "kg",
+        "lowest": {
+          "kind": "number",
+          "value": 1.5,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 45,
+          "digits": 1
+        },
+        "ranges": [
+          {
+            "style": "filter",
+            "charge": {
+              "unit": "kg",
+              "lowest": {
+                "kind": "number",
+                "value": 9,
+                "digits": 1
+              },
+              "highest": {
+                "kind": "number",
+                "value": 45,
+                "digits": 1
+              }
+            },
+            "lowest": {
+              "kind": "number",
+              "value": 9,
+              "digits": 1
+            },
+            "highest": {
+              "kind": "number",
+              "value": 45,
+              "digits": 1
+            }
+          },
+          {
+            "style": "espresso",
+            "charge": {
+              "unit": "kg",
+              "lowest": {
+                "kind": "number",
+                "value": 1.5,
+                "digits": 1
+              },
+              "highest": {
+                "kind": "number",
+                "value": 9,
+                "digits": 1
+              }
+            },
+            "lowest": {
+              "kind": "number",
+              "value": 1.5,
+              "digits": 1
+            },
+            "highest": {
+              "kind": "number",
+              "value": 9,
+              "digits": 1
+            }
+          }
+        ]
+      }
+    }
+  },
+  "compounds": {
+    "caffeine": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 9.4,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 13.2,
+        "digits": 1
+      }
+    },
+    "sucrose": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 0.7,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 2.6,
+        "digits": 1
+      }
+    },
+    "moisture": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 8.5,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 22.5,
+        "digits": 1
+      }
+    }
+  },
+  "profile": {
+    "dropTemperature": {
+      "unit": "°C",
+      "lowest": {
+        "kind": "number",
+        "value": 201,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 226,
+        "digits": 1
+      }
+    }
+  }
+}

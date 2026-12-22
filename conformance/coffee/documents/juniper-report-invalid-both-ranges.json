@@ -1,0 +1,169 @@
+{
+  "reportInfo": {
+    "number": "R-0102",
+    "kind": "measured",
+    "date": "2031-02-19",
+    "version": "1.0",
+    "state": "issued"
+  },
+  "parties": {
+    "roaster": {
+      "name": "Pebble Roasters",
+      "address": {
+        "lines": [
+          "Mill Pond 3"
+        ],
+        "town": "Lindenbrook",
+        "postcode": "4711",
+        "country": "Freedonia"
+      }
+    },
+    "buyer": {
+      "name": "Juniper Cafés",
+      "address": {
+        "lines": [
+          "Quay 12"
+        ],
+        "town": "Saltmarsh",
+        "postcode": "0815",
+        "country": "Sylvania"
+      }
+    }
+  },
+  "trade": {
+    "order": {
+      "number": "O-1907",
+      "date": "2031-02-03"
+    },
+    "orderedOn": "2031-02-03",
+    "arrivedOn": "2031-02-22"
+  },
+  "coffee": {
+    "species": "arabica",
+    "label": {
+      "scheme": "cultivar",
+      "code": "bourbon"
+    },
+    "otherLabels": [
+      {
+        "scheme": "Juniper Cafés",
+        "code": "JC/20"
+      }
+    ],
+    "process": "washed"
+  },
+  "roast": {
+    "style": "filter",
+    "settings": {
+      "charge": {
+        "unit": "kg",
+        "measured": {
+          "kind": "number",
+          "value": 17.5,
+          "digits": 1
+        }
+      },
+      "duration": {
+        "unit": "min",
+        "measured": {
+          "kind": "number",
+          "value": 11,
+          "digits": 1
+        }
+      },
+      "airflow": {
+        "unit": "%",
+        "measured": {
+          "kind": "number",
+          "value": 60,
+          "digits": 1
+        }
+      }
+    }
+  },
+  "compounds": {
+    "caffeine": {
+      "unit": "g/kg",
+      "measured": {
+        "kind": "number",
+        "value": 11.5,
+        "digits": 1
+      },
+      "lowest": {
+        "kind": "number",
+        "value": 9.4,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 13.2,
+        "digits": 1
+      }
+    },
+    "sucrose": {
+      "unit": "g/kg",
+      "measured": {
+        "kind": "number",
+        "value": 1.9,
+        "digits": 1
+      },
+      "lowest": {
+        "kind": "number",
+        "value": 0.7,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 2.6,
+        "digits": 1
+      }
+    },
+    "moisture": {
+      "unit": "g/kg",
+      "measured": {
+        "kind": "number",
+        "value": 14.0,
+        "digits": 1
+      },
+      "lowest": {
+        "kind": "number",
+        "value": 8.5,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 22.5,
+        "digits": 1
+      }
+    }
+  },
+  "profile": {
+    "dropTemperature": {
+      "unit": "°C",
+      "measured": {
+        "kind": "number",
+        "value": 211,
+        "digits": 1
+      },
+      "lowest": {
+        "kind": "number",
+        "value": 209,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 221,
+        "digits": 1
+      }
+    }
+  },
+  "requirements": [
+    {
+      "issuer": "Juniper Cafés",
+      "code": "JC/20",
+      "edition": "r7",
+      "issuedOn": "2029-11-02",
+      "schema": "https://example.org/roastery/juniper-requirement"
+    }
+  ]
+}

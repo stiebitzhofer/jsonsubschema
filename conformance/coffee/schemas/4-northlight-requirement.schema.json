@@ -1,0 +1,723 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "$id": "https://example.org/roastery/northlight-requirement",
+  "title": "Northlight NL 300: requirement",
+  "description": "States one range of charges for each style.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requirementInfo",
+    "coffee",
+    "roast",
+    "compounds",
+    "profile"
+  ],
+  "properties": {
+    "requirementInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer",
+        "code",
+        "version",
+        "state"
+      ],
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "const": "Northlight"
+        },
+        "code": {
+          "type": "string",
+          "const": "NL 300"
+        },
+        "edition": {
+          "type": "string",
+          "const": "A"
+        },
+        "issuedOn": {
+          "type": "string",
+          "const": "2030-01-21"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "const": "1.0"
+        },
+        "state": {
+          "type": "string",
+          "const": "active"
+        }
+      }
+    },
+    "coffee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "species",
+        "label",
+        "otherLabels"
+      ],
+      "properties": {
+        "species": {
+          "type": "string",
+          "const": "arabica"
+        },
+        "label": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scheme",
+            "code"
+          ],
+          "properties": {
+            "scheme": {
+              "type": "string",
+              "const": "cultivar"
+            },
+            "code": {
+              "type": "string",
+              "const": "bourbon"
+            }
+          }
+        },
+        "otherLabels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": [
+            {
+              "type": "object",
+              "title": "Northlight label",
+              "additionalProperties": false,
+              "required": [
+                "scheme",
+                "code"
+              ],
+              "properties": {
+                "scheme": {
+                  "type": "string",
+                  "const": "Northlight"
+                },
+                "code": {
+                  "type": "string",
+                  "const": "NL 300"
+                }
+              }
+            }
+          ]
+        },
+        "process": {
+          "type": "string"
+        }
+      }
+    },
+    "roast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "style",
+        "settings"
+      ],
+      "properties": {
+        "style": {
+          "type": "string",
+          "enum": [
+            "filter",
+            "espresso"
+          ]
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "charge"
+          ],
+          "properties": {
+            "charge": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "unit",
+                "lowest",
+                "highest",
+                "ranges"
+              ],
+              "properties": {
+                "unit": {
+                  "type": "string",
+                  "const": "kg"
+                },
+                "lowest": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "value",
+                    "digits"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "number"
+                    },
+                    "value": {
+                      "type": "number",
+                      "const": 1.5
+                    },
+                    "digits": {
+                      "type": "integer",
+                      "const": 1
+                    }
+                  }
+                },
+                "highest": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "value",
+                    "digits"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "number"
+                    },
+                    "value": {
+                      "type": "number",
+                      "const": 45
+                    },
+                    "digits": {
+                      "type": "integer",
+                      "const": 1
+                    }
+                  }
+                },
+                "ranges": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "style",
+                        "charge",
+                        "lowest",
+                        "highest"
+                      ],
+                      "properties": {
+                        "style": {
+                          "type": "string",
+                          "const": "filter"
+                        },
+                        "charge": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "unit",
+                            "lowest",
+                            "highest"
+                          ],
+                          "properties": {
+                            "unit": {
+                              "type": "string",
+                              "const": "kg"
+                            },
+                            "lowest": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "value",
+                                "digits"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "number"
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "const": 9
+                                },
+                                "digits": {
+                                  "type": "integer",
+                                  "const": 1
+                                }
+                              }
+                            },
+                            "highest": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "value",
+                                "digits"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "number"
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "const": 45
+                                },
+                                "digits": {
+                                  "type": "integer",
+                                  "const": 1
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "lowest": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "value",
+                            "digits"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "number"
+                            },
+                            "value": {
+                              "type": "number",
+                              "const": 9
+                            },
+                            "digits": {
+                              "type": "integer",
+                              "const": 1
+                            }
+                          }
+                        },
+                        "highest": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "value",
+                            "digits"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "number"
+                            },
+                            "value": {
+                              "type": "number",
+                              "const": 45
+                            },
+                            "digits": {
+                              "type": "integer",
+                              "const": 1
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "style",
+                        "charge",
+                        "lowest",
+                        "highest"
+                      ],
+                      "properties": {
+                        "style": {
+                          "type": "string",
+                          "const": "espresso"
+                        },
+                        "charge": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "unit",
+                            "lowest",
+                            "highest"
+                          ],
+                          "properties": {
+                            "unit": {
+                              "type": "string",
+                              "const": "kg"
+                            },
+                            "lowest": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "value",
+                                "digits"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "number"
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "const": 1.5
+                                },
+                                "digits": {
+                                  "type": "integer",
+                                  "const": 1
+                                }
+                              }
+                            },
+                            "highest": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "value",
+                                "digits"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "number"
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "const": 9
+                                },
+                                "digits": {
+                                  "type": "integer",
+                                  "const": 1
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "lowest": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "value",
+                            "digits"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "number"
+                            },
+                            "value": {
+                              "type": "number",
+                              "const": 1.5
+                            },
+                            "digits": {
+                              "type": "integer",
+                              "const": 1
+                            }
+                          }
+                        },
+                        "highest": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "value",
+                            "digits"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "number"
+                            },
+                            "value": {
+                              "type": "number",
+                              "const": 9
+                            },
+                            "digits": {
+                              "type": "integer",
+                              "const": 1
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "compounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caffeine",
+        "sucrose",
+        "moisture"
+      ],
+      "properties": {
+        "caffeine": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "lowest",
+            "highest"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "const": "g/kg"
+            },
+            "lowest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 9.4
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            },
+            "highest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 13.2
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          }
+        },
+        "sucrose": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "lowest",
+            "highest"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "const": "g/kg"
+            },
+            "lowest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 0.7
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            },
+            "highest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 2.6
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          }
+        },
+        "moisture": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "lowest",
+            "highest"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "const": "g/kg"
+            },
+            "lowest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 8.5
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            },
+            "highest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 22.5
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dropTemperature"
+      ],
+      "properties": {
+        "dropTemperature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "lowest",
+            "highest"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "const": "°C"
+            },
+            "lowest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 201
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            },
+            "highest": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value",
+                "digits"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "number"
+                },
+                "value": {
+                  "type": "number",
+                  "const": 226
+                },
+                "digits": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

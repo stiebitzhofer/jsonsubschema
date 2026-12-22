@@ -1,0 +1,236 @@
+{
+  "assertions": [
+    {
+      "lhs": "2-harbour-lane-requirement.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "3-juniper-requirement.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "4-northlight-requirement.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "5-quill-requirement.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "6-juniper-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "7-northlight-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "8-quill-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "9-juniper-small-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "10-juniper-boundary-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "11-juniper-conditional-report.schema.json",
+      "rhs": "1-batch-document.schema.json",
+      "isSubschema": true,
+      "reason": "narrows the common root"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "2-harbour-lane-requirement.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "3-juniper-requirement.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "4-northlight-requirement.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "5-quill-requirement.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "6-juniper-report.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "7-northlight-report.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "8-quill-report.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "9-juniper-small-report.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "10-juniper-boundary-report.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "1-batch-document.schema.json",
+      "rhs": "11-juniper-conditional-report.schema.json",
+      "isSubschema": false,
+      "reason": "the root is less strict"
+    },
+    {
+      "lhs": "9-juniper-small-report.schema.json",
+      "rhs": "6-juniper-report.schema.json",
+      "isSubschema": true,
+      "reason": "only the first alternative of oneOf is possible"
+    },
+    {
+      "lhs": "11-juniper-conditional-report.schema.json",
+      "rhs": "6-juniper-report.schema.json",
+      "isSubschema": true,
+      "reason": "the condition selects exactly one alternative of oneOf"
+    },
+    {
+      "lhs": "10-juniper-boundary-report.schema.json",
+      "rhs": "6-juniper-report.schema.json",
+      "isSubschema": false,
+      "reason": "at the boundary, both alternatives of oneOf are possible"
+    },
+    {
+      "lhs": "6-juniper-report.schema.json",
+      "rhs": "9-juniper-small-report.schema.json",
+      "isSubschema": false,
+      "reason": "large charges are possible"
+    },
+    {
+      "lhs": "6-juniper-report.schema.json",
+      "rhs": "11-juniper-conditional-report.schema.json",
+      "isSubschema": false,
+      "reason": "the ranges overlap"
+    },
+    {
+      "lhs": "9-juniper-small-report.schema.json",
+      "rhs": "10-juniper-boundary-report.schema.json",
+      "isSubschema": true,
+      "reason": "an exclusive bound"
+    },
+    {
+      "lhs": "10-juniper-boundary-report.schema.json",
+      "rhs": "9-juniper-small-report.schema.json",
+      "isSubschema": false,
+      "reason": "an exclusive bound"
+    },
+    {
+      "lhs": "9-juniper-small-report.schema.json",
+      "rhs": "11-juniper-conditional-report.schema.json",
+      "isSubschema": true,
+      "reason": "only then is relevant"
+    },
+    {
+      "lhs": "2-harbour-lane-requirement.schema.json",
+      "rhs": "3-juniper-requirement.schema.json",
+      "isSubschema": false,
+      "reason": "different buyers"
+    },
+    {
+      "lhs": "6-juniper-report.schema.json",
+      "rhs": "7-northlight-report.schema.json",
+      "isSubschema": false,
+      "reason": "different buyers"
+    }
+  ],
+  "documents": [
+    {
+      "document": "harbour-lane-requirement.json",
+      "schema": "2-harbour-lane-requirement.schema.json",
+      "valid": true
+    },
+    {
+      "document": "juniper-requirement.json",
+      "schema": "3-juniper-requirement.schema.json",
+      "valid": true
+    },
+    {
+      "document": "northlight-requirement.json",
+      "schema": "4-northlight-requirement.schema.json",
+      "valid": true
+    },
+    {
+      "document": "quill-requirement.json",
+      "schema": "5-quill-requirement.schema.json",
+      "valid": true
+    },
+    {
+      "document": "juniper-report.json",
+      "schema": "6-juniper-report.schema.json",
+      "valid": true
+    },
+    {
+      "document": "northlight-report.json",
+      "schema": "7-northlight-report.schema.json",
+      "valid": true
+    },
+    {
+      "document": "quill-report.json",
+      "schema": "8-quill-report.schema.json",
+      "valid": true
+    },
+    {
+      "document": "juniper-report-invalid-both-ranges.json",
+      "schema": "6-juniper-report.schema.json",
+      "valid": false
+    },
+    {
+      "document": "northlight-report-invalid-style.json",
+      "schema": "7-northlight-report.schema.json",
+      "valid": false
+    },
+    {
+      "document": "quill-report-invalid-compound.json",
+      "schema": "8-quill-report.schema.json",
+      "valid": false
+    }
+  ]
+}
