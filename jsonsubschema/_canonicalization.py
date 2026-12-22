@@ -18,7 +18,6 @@ from jsonsubschema._checkers import (
     negate,
     subtract
 )
-from jsonsubschema.exceptions import UnsupportedEnumCanonicalization
 
 _nan = float("nan")
 TOP = {}
@@ -166,6 +165,19 @@ def canonicalize_enum(d):
     if not valid_vals:
         return BOT
 
+    composites = [i for i in valid_vals if isinstance(i, (dict, list))]
+    if composites:
+        others = [i for i in valid_vals if not isinstance(i, (dict, list))]
+        anyofs = [literal(i) for i in composites]
+        # The validator does not check formats within the values.
+        rest = {k: v for k, v in d.items() if k not in ("enum", "type")
+                and k in definitions.Jkeywords}
+        if rest:
+            anyofs = [{"allOf": [i, rest]} for i in anyofs]
+        if others:
+            anyofs.append({**d, "enum": others})
+        return canonicalize_dict({"anyOf": anyofs})
+
     ret = {}
     if "format" in d:
         results = [formats.has_format(i, d["format"])
@@ -180,6 +192,22 @@ def canonicalize_enum(d):
     types = sorted(set(map(utils.get_json_type, valid_vals)))
     return canonicalize_list_of_types(
         {"type": types, "enum": valid_vals, **ret})
+
+
+def literal(value):
+    ''' A schema that only accepts the given value. '''
+    if isinstance(value, list):
+        ret = {"type": "array", "minItems": len(value), "maxItems": len(value)}
+        if value:
+            ret["items"] = [literal(i) for i in value]
+        return ret
+    if isinstance(value, dict):
+        ret = {"type": "object", "additionalProperties": False,
+               "properties": {k: literal(v) for k, v in value.items()}}
+        if value:
+            ret["required"] = sorted(value)
+        return ret
+    return {"enum": [value]}
 
 
 def canonicalize_const(d):
@@ -327,10 +355,6 @@ def rewrite_enum(d):
         ret["enum"] = enum
         return ret
         # return canonicalize_dict(ret)
-
-    # Unsupported cases of rewriting enums
-    elif t == 'array' or t == 'object':
-        raise UnsupportedEnumCanonicalization(tau=t, schema=d)
 
 
 def simplify_schema_and_embed_checkers(s):
