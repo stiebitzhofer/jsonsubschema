@@ -9,6 +9,7 @@ import warnings
 from jsonschema.exceptions import SchemaError
 
 from jsonsubschema import isSubschema, isEquivalent, set_debug
+from jsonsubschema.exceptions import UnsupportedRegex
 
 
 class TestStringSubtype(unittest.TestCase):
@@ -232,3 +233,90 @@ class TestStringEnumSubtype(unittest.TestCase):
             self.assertFalse(isSubschema(s1, s2))
         with self.subTest():
             self.assertFalse(isSubschema(s2, s1))
+
+
+class TestStringSets(unittest.TestCase):
+
+    def check(self, s1, s2, expected):
+        with self.subTest(lhs=s1, rhs=s2):
+            self.assertIs(isSubschema(s1, s2), expected)
+
+    def test_same_pattern_but_different_length(self):
+        self.check({"type": "string", "pattern": "^b"},
+                   {"type": "string", "pattern": "^b", "minLength": 2}, False)
+
+    def test_contradicting_restrictions(self):
+        # The rhs does not allow any string at all.
+        self.check({"type": "string", "minLength": 3},
+                   {"type": "string", "pattern": "^b", "maxLength": 0}, False)
+
+    def test_empty_string(self):
+        self.check({"type": "string"}, {"enum": [""]}, False)
+        self.check({"enum": [""]}, {"type": "string", "maxLength": 0}, True)
+        self.check({"type": "string", "maxLength": 0}, {"enum": [""]}, True)
+
+    def test_escaped_characters(self):
+        # https://github.com/IBM/jsonsubschema/issues/6
+        s = {"type": "string", "anyOf": [{"pattern": "^a\\-b$"},
+                                         {"pattern": "^b\\-c$"}]}
+        self.check(s, s, True)
+        self.check({"enum": ["a-b"]}, s, True)
+        self.check({"enum": ["a.b"]}, s, False)
+        self.check({"enum": ["x-y", "b.c", "a/b"]}, {"type": "string"}, True)
+        self.check({"type": "string"}, {"enum": ["x-y"]}, False)
+        self.check({"type": "string", "pattern": "^[.\\-]\\/$"},
+                   {"type": "string", "pattern": "^[^a]/$"}, True)
+
+    def test_anchor_applies_to_single_alternative(self):
+        s = {"type": "string", "pattern": "^a|b$"}
+        self.check({"enum": ["ax", "xb"]}, s, True)
+        self.check({"enum": ["xa"]}, s, False)
+        self.check({"type": "string", "pattern": "(^a$)|(^b$)"},
+                   {"enum": ["a", "b"]}, True)
+
+    def test_literal_anchors(self):
+        s = {"type": "string", "pattern": "^\\$[$^]$"}
+        self.check({"enum": ["$^"]}, s, True)
+        self.check({"allOf": [s, {"type": "string", "maxLength": 5}]},
+                   {"enum": ["$^", "$$"]}, True)
+
+    def test_unsupported_pattern(self):
+        s = {"type": "string", "pattern": "^(?!a)"}
+        self.check(s, s, True)
+        self.check(s, {"type": "string"}, True)
+        self.check(s, {"type": "integer"}, False)
+        with self.assertRaises(UnsupportedRegex):
+            isSubschema(s, {"type": "string", "pattern": "b"})
+
+    def test_unsupported_pattern_in_union(self):
+        s = {"anyOf": [{"type": "string", "pattern": "^(?!x-)"},
+                       {"type": "string", "maxLength": 5}]}
+        self.check(s, {"type": "string"}, True)
+        self.check({"type": "string", "maxLength": 3}, s, True)
+
+    def test_anchor_in_the_middle_is_not_a_literal(self):
+        # The rhs cannot match anything.
+        with self.assertRaises(UnsupportedRegex):
+            isSubschema({"type": "string", "pattern": "^a\\^b$"},
+                        {"type": "string", "pattern": "a^b"})
+
+    def test_union_of_pattern_and_length(self):
+        # Used to take forever.
+        s = {"anyOf": [{"type": "string", "pattern": "^https://"},
+                       {"type": "string", "maxLength": 255}]}
+        self.check({"type": "string"}, s, False)
+        self.check({"type": "string", "maxLength": 200}, s, True)
+        self.check({"type": "string", "pattern": "^https://a"}, s, True)
+        self.check({"type": "string", "pattern": "^http"}, s, False)
+
+    def test_length_restricts_pattern(self):
+        self.check({"type": "string", "pattern": "^(ab)*$", "minLength": 1,
+                    "maxLength": 3}, {"enum": ["ab"]}, True)
+        self.check({"type": "string", "pattern": "^(ab)*$", "minLength": 1},
+                   {"enum": ["ab"]}, False)
+
+    def test_all_of_enums(self):
+        self.check({"enum": ["a", 1]}, {"allOf": [
+            {"enum": ["a", 1]}, {"enum": ["b", 1]}]}, False)
+        self.check({"allOf": [{"enum": ["a", 1]}, {"enum": ["b", 1]}]},
+                   {"enum": [1]}, True)

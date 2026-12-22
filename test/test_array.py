@@ -161,3 +161,50 @@ class TestNestedArray(unittest.TestCase):
                             'type': 'string'}}}]}
 
         self.assertFalse(isSubschema(s1, s2))
+
+
+class TestArrayItems(unittest.TestCase):
+
+    def check(self, s1, s2, expected):
+        with self.subTest(lhs=s1, rhs=s2):
+            self.assertIs(isSubschema(s1, s2), expected)
+
+    def test_all_of(self):
+        array = {"type": "array"}
+        for restriction in [{"items": {"type": "null"}}, {"maxItems": 3},
+                            {"uniqueItems": True}, {"minItems": 1}]:
+            s = {"type": "array", **restriction}
+            self.check(array, {"allOf": [s, array]}, False)
+            self.check(s, {"allOf": [s, array]}, True)
+
+    def test_all_of_disjoint_items(self):
+        # Only the empty array remains.
+        s = {"allOf": [{"type": "array", "items": {"type": "null"}},
+                       {"type": "array", "items": {"type": "string"}}]}
+        self.check(s, {"type": "array", "maxItems": 0}, True)
+        self.check({"type": "array", "maxItems": 0}, s, True)
+
+    def test_additional_items(self):
+        s1 = {"type": "array", "items": [{"type": "null"}]}
+        s2 = {"type": "array", "items": [{"type": "null"}],
+              "additionalItems": {"type": "null"}}
+        self.check(s1, s2, False)
+        self.check(s2, s1, True)
+
+    def test_all_longer_items_are_checked(self):
+        s1 = {"type": "array", "items": [{"type": "null"}, {"type": "null"}]}
+        s2 = {"type": "array", "items": [{"type": "null"}],
+              "additionalItems": {"type": "null"}}
+        self.check(s1, s2, False)
+
+    def test_items_beyond_max_items(self):
+        self.check({"type": "array", "maxItems": 1},
+                   {"type": "array", "items": [{}, {"type": "null"}]}, True)
+        self.check({"type": "array", "maxItems": 1},
+                   {"type": "array", "uniqueItems": True}, True)
+
+    def test_not_length(self):
+        s = {"not": {"type": "array", "minItems": 2, "maxItems": 4}}
+        self.check({"type": "array", "maxItems": 1}, s, True)
+        self.check({"type": "array", "minItems": 5}, s, True)
+        self.check({"type": "array", "minItems": 4}, s, False)
