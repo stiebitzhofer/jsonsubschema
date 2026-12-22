@@ -25,6 +25,14 @@ class UnsupportedRecursiveRef(_CanonicalizationError):
         return f'Recursive schemas are not supported. {self.which_side} is recursive.'
 
 
+class UnsupportedKeyword(_CanonicalizationError):
+    def __init__(self, keyword):
+        self.keyword = keyword
+
+    def __str__(self):
+        return f'The keyword {self.keyword} is not supported.'
+
+
 class UnsupportedEnumCanonicalization(_CanonicalizationError):
 
     def __init__(self, tau, schema):

@@ -85,6 +85,16 @@ if __name__ == "__main__":
 ```
 
 
+### Supported schemas ###
+Schemas are validated and interpreted according to the draft that `$schema` declares, from Draft 4 to Draft 2020-12.
+Without `$schema`, they have to be valid Draft 4 schemas, but newer keywords are respected as well.
+
+* `format` is an annotation, and does not affect the result.
+* `contains`, `propertyNames`, `unevaluatedItems`, `unevaluatedProperties`, `$recursiveRef`, and `$dynamicRef`
+  raise `UnsupportedKeyword`, as ignoring them would lead to wrong results.
+* Recursive references, and some negated schemas, are not supported either. They raise exceptions, too.
+
+[conformance/coffee](conformance/coffee/README.md) contains a set of larger schemas with their expected results.
 
 ## License
 
