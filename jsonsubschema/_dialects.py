@@ -47,17 +47,18 @@ def get_declared_draft(schema):
     return int(match[1]) if match else None
 
 
-def to_draft4(schema):
-    ''' Validate a schema according to its draft, and rewrite it to an
-        equivalent one without references that is suitable for Draft 4. '''
+def load(schema):
+    ''' Validate a schema according to its draft, and resolve its references.
+        Returns a rewriter for its draft, and the parts of the schema, all of
+        which apply. '''
 
     draft = get_declared_draft(schema)
     if draft is not None and draft > DRAFT_2019:
         raise UnsupportedDraft(schema["$schema"])
     _VALIDATORS.get(draft, config.VALIDATOR).check_schema(schema)
-    rewriter = _Rewriter(draft)
+    rewriter = Rewriter(draft)
     if not isinstance(schema.get("$ref"), str):
-        return rewriter.rewrite(jsonref.JsonRef.replace_refs(schema))
+        return rewriter, [jsonref.JsonRef.replace_refs(schema)]
 
     # Move a reference at the root one level down. Otherwise, jsonref resolves
     # all others relative to its target instead of the document.
@@ -65,12 +66,24 @@ def to_draft4(schema):
     reference = {"$ref": schema.pop("$ref")}
     schema["allOf"] = [*schema.get("allOf", []), reference]
     schema = jsonref.JsonRef.replace_refs(schema)
+    *others, reference = schema["allOf"]
     if not rewriter.respects_siblings:
-        schema = schema["allOf"][-1]
-    return rewriter.rewrite(schema)
+        return rewriter, [reference]
+    siblings = {**schema, "allOf": others}
+    if not others:
+        del siblings["allOf"]
+    return rewriter, [siblings, reference]
 
 
-class _Rewriter:
+def to_draft4(schema):
+    ''' Rewrite a schema to an equivalent one without references that is
+        suitable for Draft 4. '''
+    rewriter, parts = load(schema)
+    parts = [i for i in map(rewriter.rewrite, parts) if i] or [_TOP]
+    return parts[0] if len(parts) == 1 else {"allOf": parts}
+
+
+class Rewriter:
 
     def __init__(self, draft):
         self.draft = draft

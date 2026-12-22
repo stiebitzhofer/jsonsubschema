@@ -9,7 +9,7 @@ from pathlib import Path
 
 import jsonschema
 
-from jsonsubschema import isEquivalent, isSubschema
+from jsonsubschema import explainSubschema, isEquivalent, isSubschema
 from jsonsubschema.api import prepare_operand
 
 COFFEE = Path(__file__).parent.parent / "conformance" / "coffee"
@@ -53,6 +53,16 @@ class TestCoffee(unittest.TestCase):
                     isSubschema(self.schemas[i["lhs"]],
                                 self.schemas[i["rhs"]]),
                     i["isSubschema"], i["reason"])
+
+    def test_reasons(self):
+        for i in self.chain["assertions"]:
+            if "reasons" in i:
+                with self.subTest(lhs=i["lhs"], rhs=i["rhs"]):
+                    reasons = explainSubschema(self.schemas[i["lhs"]],
+                                               self.schemas[i["rhs"]])
+                    self.assertEqual(
+                        [{k: j[k] for k in ("field", "path", "basePath", "rule")}
+                         for j in reasons], i["reasons"])
 
     def test_reflexive(self):
         for name, schema in self.schemas.items():

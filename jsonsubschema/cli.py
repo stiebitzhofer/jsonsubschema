@@ -4,9 +4,10 @@ Created on June 24, 2019
 '''
 
 import argparse
+import json
 
 from jsonsubschema._utils import load_json_file
-from jsonsubschema.api import isSubschema
+from jsonsubschema.api import explainSubschema, isSubschema
 from jsonsubschema.config import set_ignore_format
 
 
@@ -18,6 +19,8 @@ def main():
     parser.add_argument('RHS', metavar='rhs', type=str, help='Path to the JSON file which has the RHS JSON schema')
     parser.add_argument('--ignore-format', action='store_true', help='Treat format as an annotation that does not restrict strings')
 
+    parser.add_argument('--explain', action='store_true', help='Print the reasons if LHS is not a subschema of RHS')
+
     args = parser.parse_args()
     set_ignore_format(args.ignore_format)
     s1_file_path = args.LHS
@@ -26,7 +29,13 @@ def main():
     s1 = load_json_file(s1_file_path, "LHS file:")
     s2 = load_json_file(s2_file_path, "RHS file:")
 
-    print("LHS <: RHS", isSubschema(s1, s2))
+    if args.explain:
+        reasons = explainSubschema(s1, s2)
+        print("LHS <: RHS", not reasons)
+        if reasons:
+            print(json.dumps(reasons, indent=2, ensure_ascii=False))
+    else:
+        print("LHS <: RHS", isSubschema(s1, s2))
 
 if __name__ == "__main__":
 
