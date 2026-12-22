@@ -889,6 +889,7 @@ class JSONTypeArray(JSONschema):
             return self
         count = len(self.first_items)
         ret = {k: v for k, v in self.items() if k != "additionalItems"}
+        ret["uniqueItems"] = self.uniqueItems
         ret["items"] = [self.item_at(i).relax(s.item_at(i))
                         for i in range(count)]
         others = [*s.first_items[count:], s.other_items]
