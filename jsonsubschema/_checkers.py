@@ -27,6 +27,8 @@ from jsonsubschema.exceptions import (
 MAX_CASES = 200
 # Likewise for more dependencies than that, if they are relevant.
 MAX_DEPENDENCIES = 6
+# Negating the schema of each item is limited to that many.
+MAX_NEGATED_ITEMS = 16
 
 
 class UninhabitedMeta(type):
@@ -159,7 +161,7 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
             # Consider what remains without one of the alternatives.
             for index, i in enumerate(alternatives):
                 try:
-                    complement = negate(i)
+                    complement = negate(i.relax(rest))
                 except _UnsupportedCase:
                     continue
                 others = alternatives[:index] + alternatives[index + 1:]
@@ -172,6 +174,11 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
 
         return is_covered(
             self, [i for i in alternatives if i.type == self.type])
+
+    def relax(self, s):
+        ''' An equivalent schema as far as only instances of s are concerned.
+            It may be negatable if this schema is not. '''
+        return self
 
     def subtype_enum(self, s):
         if self.hasEnum():
@@ -750,8 +757,11 @@ class JSONTypeArray(JSONschema):
     @staticmethod
     def neg(s):
         s = JSONTypeArray(s)
-        if s.uniqueItems or not all(map(is_top, s.first_items)) \
-                or not (is_top(s.other_items) or is_bot(s.other_items)):
+        # Beyond maxItems, the schemas of items do not matter.
+        count = len(s.first_items)
+        if not is_top(s.other_items):
+            count = s.maxItems
+        if s.uniqueItems or count > MAX_NEGATED_ITEMS:
             raise UnsupportedNegatedArray(schema=s)
 
         negated = get_default_types_except("array")
@@ -759,6 +769,11 @@ class JSONTypeArray(JSONschema):
             negated.append(JSONTypeArray({"maxItems": s.minItems - 1}))
         if s.maxItems != I.inf:
             negated.append(JSONTypeArray({"minItems": s.maxItems + 1}))
+        for i in range(min(count, s.maxItems)):
+            if not is_top(s.item_at(i)):
+                negated.append(JSONTypeArray({
+                    "items": [JSONtop()] * i + [negate(s.item_at(i))],
+                    "minItems": i + 1}))
         return JSONanyOfFactory({"anyOf": negated})
 
 
@@ -813,6 +828,33 @@ class JSONTypeObject(JSONschema):
 
     def without_property(self, key):
         return self.meet(JSONTypeObject({"properties": {key: JSONbot()}}))
+
+    def relax(self, s):
+        if not self.patternProperties and is_top(self.additionalProperties):
+            return self
+        names = [*self.properties,
+                 *(k for k in s.properties if k not in self.properties)]
+        if not s.is_subtype_for_other_keys(self, names):
+            return self
+        # All the other keys that s allows comply with this schema.
+        ret = {k: v for k, v in self.items()
+               if k not in ("patternProperties", "additionalProperties")}
+        ret["properties"] = {k: self.schema_for_key(k) for k in names}
+        return JSONTypeObject(ret)
+
+    def is_subtype_for_other_keys(self, s, names):
+        ''' Whether the schemas for all but the given keys are subtypes. '''
+
+        # Avoid comparing patterns if possible.
+        schemas1, schemas2 = (
+            [i.additionalProperties, *(v for _, v in i.patternProperties)]
+            for i in (self, s))
+        if all(i.isSubtype(j) for i in schemas1 for j in schemas2):
+            return True
+        return all(self.schema_for_patterns(keys1).isSubtype(
+                       s.schema_for_patterns(keys2))
+                   or regex.accepts_only(keys, names)
+                   for keys, keys1, keys2 in _partition_keys(self, s))
 
     def schemas_for_key(self, key):
         ''' All the schemas that the value of a property has to adhere to. '''
@@ -953,20 +995,10 @@ class JSONTypeObject(JSONschema):
                        for k in {*s1.properties, *s2.properties}):
                 print_db("object__properties")
                 return False
-
-            # Avoid comparing patterns if possible.
-            schemas1, schemas2 = (
-                [i.additionalProperties, *(v for _, v in i.patternProperties)]
-                for i in (s1, s2))
-            if all(is_key_subtype(i, schemas2) for i in schemas1):
-                return True
-            for keys, keys1, keys2 in _partition_keys(s1, s2):
-                if not s1.schema_for_patterns(keys1).isSubtype(
-                        s2.schema_for_patterns(keys2)) \
-                        and not regex.accepts_only(
-                            keys, [*s1.properties, *s2.properties]):
-                    print_db("object__other_properties")
-                    return False
+            if not s1.is_subtype_for_other_keys(
+                    s2, [*s1.properties, *s2.properties]):
+                print_db("object__other_properties")
+                return False
             return True
 
         return _isObjectSubtype(self, s)

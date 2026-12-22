@@ -9,6 +9,7 @@ import warnings
 from jsonschema.exceptions import SchemaError
 
 from jsonsubschema import isSubschema, isEquivalent, set_debug
+from jsonsubschema.exceptions import UnsupportedNegatedObject
 
 
 class TestPaperExamples(unittest.TestCase):
@@ -107,7 +108,6 @@ class TestPaperExamples(unittest.TestCase):
         with self.subTest():
             self.assertTrue(isEquivalent(s1, s4))
     
-    @unittest.skip("Unsupported array join")
     def test_union_of_tuples(self):
         t1 = {"type": "string", "maxLength": 1}
         t2 = {"type": "integer"}
@@ -217,3 +217,35 @@ class TestPaperBigchainDB(unittest.TestCase):
         with self.subTest():
             self.assertFalse(isSubschema(transaction_vote,
                                          transaction_validator_election))
+
+
+class TestUnionsOfComposites(unittest.TestCase):
+
+    def test_cases_of_tuples(self):
+        def pair(first, second):
+            return {"type": "array", "minItems": 2, "maxItems": 2,
+                    "items": [{"enum": first}, {"enum": second}]}
+        s = pair(["a", "b"], [1, 2])
+        self.assertTrue(isSubschema(
+            s, {"anyOf": [pair(["a"], [1, 2]), pair(["b"], [1, 2])]}))
+        self.assertFalse(isSubschema(
+            s, {"anyOf": [pair(["a"], [1, 2]), pair(["b"], [1])]}))
+
+    def test_cases_of_closed_objects(self):
+        def closed(kinds, low, high):
+            return {"type": "object", "required": ["kind", "size"],
+                    "properties": {"kind": {"enum": kinds},
+                                   "size": {"type": "number", "minimum": low,
+                                            "maximum": high}},
+                    "additionalProperties": False}
+        s = closed(["a", "b"], 2, 3)
+        self.assertTrue(isSubschema(
+            s, {"anyOf": [closed(["a"], 1, 4), closed(["b"], 2, 3)]}))
+        self.assertFalse(isSubschema(
+            s, {"anyOf": [closed(["a"], 1, 4), closed(["b"], 2.5, 3)]}))
+        self.assertTrue(isSubschema(
+            s, {"anyOf": [closed(["a", "b"], 2, 2.5), closed(["a", "b"], 2.5, 3)]}))
+        # Overlapping alternatives would have to be negated.
+        with self.assertRaises(UnsupportedNegatedObject):
+            isSubschema(s, {"oneOf": [closed(["a", "b"], 2, 2.5),
+                                      closed(["a", "b"], 2.5, 3)]})
