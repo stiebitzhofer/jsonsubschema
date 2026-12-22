@@ -13,6 +13,7 @@ import jsonsubschema._constants as definitions
 import jsonsubschema._formats as formats
 import jsonsubschema._regex as regex
 import jsonsubschema._utils as utils
+from jsonsubschema._memo import memoized, unique
 from jsonsubschema._numeric import NumberSet, from_fraction, to_fraction
 from jsonsubschema._utils import print_db
 from jsonsubschema.exceptions import (
@@ -37,10 +38,12 @@ MAX_FORMATS = 8
 class UninhabitedMeta(type):
 
     def __call__(cls, *args, **kwargs):
-        obj = type.__call__(cls, *args, **kwargs)
-        obj.updateInternalState()
-        obj.isUninhabited()
-        return obj
+        def create():
+            obj = type.__call__(cls, *args, **kwargs)
+            obj.updateInternalState()
+            obj.isUninhabited()
+            return obj
+        return unique(cls, JSONschema, create, (args, kwargs))
 
 
 class JSONschema(dict, metaclass=UninhabitedMeta):
@@ -77,6 +80,7 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
             print("Found an uninhabited type at: ", type(self), self)
         return uninhabited
 
+    @memoized
     def meet(self, s):
         #
         # if self == s or is_top(s):
@@ -127,6 +131,7 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
             there is none, or if it is not worth finding out. '''
         return None
 
+    @memoized
     def isSubtype(self, s):
         #
         # if self == s or is_bot(self) or is_top(s):
@@ -341,7 +346,8 @@ class JSONTypeString(JSONschema):
                 if not formats.is_consistent(required, excluded):
                     return JSONbot()
                 ret = JSONTypeString.from_formats(required, excluded)
-                if ret and (s1.hasEnum() or s2.hasEnum()):
+                if s1.hasEnum() or s2.hasEnum():
+                    # Testing the values is cheaper than automata.
                     if not s1.hasEnum():
                         s1, s2 = s2, s1
                     return s1.restrict_enum(s2, ret)
@@ -1343,6 +1349,7 @@ boolToConstructor = {
 }
 
 
+@memoized
 def negate(s):
     ''' The complement of a schema with embedded checkers. '''
     if is_top(s):
