@@ -19,6 +19,8 @@ MAX_CANDIDATES = 100000
 def to_fraction(x):
     if x is None or x in (I.inf, -I.inf):
         return x
+    if isinstance(x, float) and math.isinf(x):  # e.g., 1e400 in JSON
+        return I.inf if x > 0 else -I.inf
     # str, since the float 0.1 is slightly off but its representation is not.
     return fractions.Fraction(str(x))
 

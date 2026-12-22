@@ -754,3 +754,17 @@ class TestNumberSets(unittest.TestCase):
         self.check({"enum": [1.5]}, s, True)
         self.check({"enum": [1]}, s, False)
         self.check(s, {"type": "integer"}, False)
+
+    def test_infinite_float(self):
+        s = {"type": "number", "maximum": float("inf")}  # 1e400 in JSON
+        self.check(s, {"type": "number"}, True)
+        self.check({"type": "number"}, s, True)
+
+    def test_decimal_enum_with_multiple_of(self):
+        self.check({"enum": [.3], "multipleOf": .1}, {"enum": [.3]}, True)
+        self.check({"enum": [.3]}, {"enum": [.3], "multipleOf": .1}, True)
+
+    def test_many_enum_values(self):
+        s = {"enum": list(range(0, 200, 2))}
+        self.check(s, {"type": "integer", "multipleOf": 2}, True)
+        self.check(s, {"type": "integer", "multipleOf": 4}, False)

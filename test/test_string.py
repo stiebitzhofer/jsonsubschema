@@ -287,3 +287,36 @@ class TestStringSets(unittest.TestCase):
         self.check(s, {"type": "integer"}, False)
         with self.assertRaises(UnsupportedRegex):
             isSubschema(s, {"type": "string", "pattern": "b"})
+
+    def test_unsupported_pattern_in_union(self):
+        s = {"anyOf": [{"type": "string", "pattern": "^(?!x-)"},
+                       {"type": "string", "maxLength": 5}]}
+        self.check(s, {"type": "string"}, True)
+        self.check({"type": "string", "maxLength": 3}, s, True)
+
+    def test_anchor_in_the_middle_is_not_a_literal(self):
+        # The rhs cannot match anything.
+        with self.assertRaises(UnsupportedRegex):
+            isSubschema({"type": "string", "pattern": "^a\\^b$"},
+                        {"type": "string", "pattern": "a^b"})
+
+    def test_union_of_pattern_and_length(self):
+        # Used to take forever.
+        s = {"anyOf": [{"type": "string", "pattern": "^https://"},
+                       {"type": "string", "maxLength": 255}]}
+        self.check({"type": "string"}, s, False)
+        self.check({"type": "string", "maxLength": 200}, s, True)
+        self.check({"type": "string", "pattern": "^https://a"}, s, True)
+        self.check({"type": "string", "pattern": "^http"}, s, False)
+
+    def test_length_restricts_pattern(self):
+        self.check({"type": "string", "pattern": "^(ab)*$", "minLength": 1,
+                    "maxLength": 3}, {"enum": ["ab"]}, True)
+        self.check({"type": "string", "pattern": "^(ab)*$", "minLength": 1},
+                   {"enum": ["ab"]}, False)
+
+    def test_all_of_enums(self):
+        self.check({"enum": ["a", 1]}, {"allOf": [
+            {"enum": ["a", 1]}, {"enum": ["b", 1]}]}, False)
+        self.check({"allOf": [{"enum": ["a", 1]}, {"enum": ["b", 1]}]},
+                   {"enum": [1]}, True)

@@ -58,7 +58,7 @@ def canonicalize_dict(d, outer_key=None):
     #   patternProperties;
     #   dependencies
     # because these should be usual dict containers.
-    if outer_key in ["properties", "patternProperties", "definitions"]:
+    if outer_key in ["properties", "patternProperties"]:
         for k, v in d.items():
             d[k] = canonicalize_dict(v)
         return d
@@ -84,8 +84,6 @@ def canonicalize_dict(d, outer_key=None):
         return canonicalize_const(d)
     elif "enum" in d.keys():
         return canonicalize_enum(d)
-    elif "dependencies" in d.keys() and (t is None or t == "object" or "object" in t):
-        return canonicalize_dependencies(d)
     elif utils.is_str(t):
         return canonicalize_single_type(d)
     elif utils.is_list(t):
@@ -102,6 +100,9 @@ def canonicalize_single_type(d):
         for k, v in list(d.items()):
             if k not in definitions.Jcommonkw and k not in definitions.JtypesToKeywords.get(t) and k not in definitions.JNonValidation:
                 d.pop(k)
+            elif k in definitions.JNonValidation:
+                # In particular, unused definitions need not be supported.
+                continue
             elif utils.is_dict(v):
                 d[k] = canonicalize_dict(v, k)
             elif utils.is_list(v):
@@ -176,22 +177,6 @@ def canonicalize_const(d):
             return BOT
     d["enum"] = const
     return canonicalize_enum(d)
-
-
-def canonicalize_dependencies(d):
-    ''' Rewrite "if there is a property k, then ..." to
-        "there is no property k, or ...". '''
-    allofs = []
-    for k, v in d.pop("dependencies").items():
-        # Dependencies are only about objects.
-        others = {"type": sorted(definitions.Jtypes.difference(["object"]))}
-        absent = {"type": "object", "properties": {k: BOT}}
-        if utils.is_list(v):
-            dependent = {"type": "object", "required": sorted(set(v))}
-        else:
-            dependent = {"allOf": [{"type": "object"}, v]}
-        allofs.append({"anyOf": [others, absent, dependent]})
-    return canonicalize_dict({"allOf": [d] + allofs})
 
 
 def canonicalize_connectors(d):
@@ -307,6 +292,8 @@ def rewrite_enum(d):
                     {"type": "integer", "minimum": i, "maximum": i})
             elif math.isnan(i):
                 ret["anyOf"].append({"type": "number", "enum": [_nan]})
+            elif math.isinf(i):
+                ret["anyOf"].append({"type": "number", "enum": [i]})
             else:
                 ret["anyOf"].append(
                     {"type": "number", "minimum": i, "maximum": i})
@@ -365,6 +352,11 @@ def simplify_schema_and_embed_checkers(s):
     if "patternProperties" in s:
         s["patternProperties"] = dict([(k, simplify_schema_and_embed_checkers(
             v)) for k, v in s["patternProperties"].items()])
+
+    if "dependencies" in s:
+        s["dependencies"] = {
+            k: simplify_schema_and_embed_checkers(v) if utils.is_dict(v) else v
+            for k, v in s["dependencies"].items()}
 
     if "additionalProperties" in s and utils.is_dict(s["additionalProperties"]):
         s["additionalProperties"] = simplify_schema_and_embed_checkers(

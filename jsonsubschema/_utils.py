@@ -6,6 +6,7 @@ Created on May 24, 2019
 
 import fractions
 import json
+import math
 import numbers
 import sys
 
@@ -13,6 +14,7 @@ import jsonschema
 
 import jsonsubschema.config as config
 import jsonsubschema._constants as definitions
+from jsonsubschema._numeric import to_fraction
 
 
 def is_str(i):
@@ -69,9 +71,18 @@ def validate_schema(s):
     return config.VALIDATOR.check_schema(s)
 
 
+def _multiple_of(validator, factor, instance, schema):
+    # Unlike the original, do not suffer from float rounding.
+    if is_num(instance) and math.isfinite(instance) \
+            and to_fraction(instance) % to_fraction(factor) != 0:
+        yield jsonschema.ValidationError(
+            f"{instance!r} is not a multiple of {factor!r}")
+
+
 # Integers are a matter of value in our type system, i.e., 1.0 is an integer.
 _EnumValidator = jsonschema.validators.extend(
     jsonschema.Draft4Validator,
+    validators={"multipleOf": _multiple_of},
     type_checker=jsonschema.Draft4Validator.TYPE_CHECKER.redefine(
         "integer", lambda _, instance: is_int_equiv(instance)))
 

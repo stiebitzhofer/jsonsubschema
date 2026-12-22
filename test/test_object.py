@@ -665,3 +665,65 @@ class TestObjectKeys(unittest.TestCase):
         s = {"definitions": {"type": {"type": "string"}},
              "type": "object", "properties": {"a": {"type": "string"}}}
         self.check(s, s, True)
+
+    def test_many_dependencies(self):
+        # Used to take exponential time.
+        s = {"type": "object",
+             "dependencies": {f"k{i}": [f"v{i}"] for i in range(30)}}
+        self.check(s, {"type": "object"}, True)
+        self.check({"type": "object"}, s, False)
+        self.check(s, {"type": "object", "dependencies": {"k3": ["v3"]}}, True)
+        self.check({**s, "required": ["k3"]},
+                   {"type": "object", "required": ["v3"]}, True)
+
+    def test_not_dependencies(self):
+        s = {"not": {"type": "object", "dependencies": {"a": ["b"]}}}
+        self.check(s, {"not": {"type": "object", "required": ["b"]}}, True)
+        self.check({"type": "object", "required": ["a"],
+                    "properties": {"b": {"not": {}}}}, s, True)
+
+    def test_many_properties_with_pattern(self):
+        # Used to take forever.
+        names = ("operationId summary description parameters requestBody "
+                 "responses callbacks deprecated security servers tags").split()
+        s = {"type": "object", "patternProperties": {"^x-": {}},
+             "properties": {k: {"type": "string"} for k in names},
+             "additionalProperties": False}
+        wider = {**s, "properties": {**s["properties"], "title": {}}}
+        self.check(s, s, True)
+        self.check(s, wider, True)
+        self.check(wider, s, False)
+        self.check({"allOf": [s, {"type": "object",
+                                  "patternProperties": {"^y-": {}}}]}, s, True)
+
+    def test_unsupported_pattern_that_does_not_matter(self):
+        s = {"type": "object", "required": ["a"],
+             "patternProperties": {"^(?!x-)": {"type": "string"}}}
+        self.check(s, {"type": "object"}, True)
+        self.check(s, {"type": "object",
+                       "properties": {"a": {"type": "string"}}}, True)
+
+    def test_unused_unsupported_definition(self):
+        s = {"type": "object", "definitions": {"x": {"enum": [[1]]}}}
+        self.check(s, {"type": "object"}, True)
+
+    def test_union_covers_together(self):
+        a = {"type": "object", "properties": {"a": {"type": "string"}},
+             "required": ["a"]}
+        self.check({"type": "object", "properties": {"a": {"type": "null"}}},
+                   {"not": a}, True)
+        self.check({"type": "object"}, {"anyOf": [a, {"not": a}]}, True)
+        self.check({"type": "object"}, {"not": a}, False)
+
+    def test_one_of_with_discriminator(self):
+        # Used to take exponential time.
+        variants = [{
+            "type": "object",
+            "properties": {"kind": {"enum": [f"k{i}"]},
+                           f"a{i}": {"type": "string"},
+                           f"b{i}": {"type": "number"},
+                           f"c{i}": {"type": "string"}},
+            "required": ["kind", f"a{i}", f"b{i}"]} for i in range(6)]
+        for variant in variants:
+            self.check(variant, {"oneOf": variants}, True)
+        self.check({"type": "object"}, {"oneOf": variants}, False)

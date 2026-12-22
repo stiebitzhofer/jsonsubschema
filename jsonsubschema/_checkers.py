@@ -15,10 +15,18 @@ import jsonsubschema._utils as utils
 from jsonsubschema._numeric import NumberSet, from_fraction, to_fraction
 from jsonsubschema._utils import print_db
 from jsonsubschema.exceptions import (
+    _UnsupportedCase,
     UnsupportedNegatedArray,
     UnsupportedNegatedNumber,
-    UnsupportedNegatedObject
+    UnsupportedNegatedObject,
+    UnsupportedRegex
 )
+
+
+# Assume that a union does not cover a schema if we need more cases than that.
+MAX_CASES = 200
+# Likewise for more dependencies than that, if they are relevant.
+MAX_DEPENDENCIES = 6
 
 
 class UninhabitedMeta(type):
@@ -27,7 +35,6 @@ class UninhabitedMeta(type):
         obj = type.__call__(cls, *args, **kwargs)
         obj.updateInternalState()
         obj.isUninhabited()
-        utils.validate_schema(obj)
         return obj
 
 
@@ -37,11 +44,8 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
 
         super().__init__(*args, **kwargs)
 
-        # Since one might call the below constructor directly
-        # with a jsonschema as the constructor parameter,
-        # we also validate that the actual parameter after
-        # being build into a normal dict, is a valid schema.
-        utils.validate_schema(self)
+        # Schemas are validated before and after canonicalization. Doing so
+        # again for each intermediate result would dominate the run time.
 
         # Instead of adding enum at every child constructor,
         # do it here once and fir all.
@@ -110,49 +114,18 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
         else:
             return meet_cb(self, s)
 
-    def _join(self, s):
-        ''' Place holder in case a subclass does not implement its own join.
-            Should be removed once we are done fully implementing join '''
-        ret = {"anyOf": [self, s]}
-        # print("Eww! Using abstract _join :: running into corner case!")
-        return JSONanyOf(ret)
-
     def join(self, s):
-        #
-        # if self == s or is_bot(s):
-        if is_bot(s):
-            return self
-        #
-        if is_bot(self):
-            return s
-        #
-        if is_top(self) or is_top(s):
-            return JSONtop()
-        #
-        ret = self._join(s)
-        #
-        if self.hasEnum() and s.hasEnum():
-            enum = JSONschema.join_enum(self, s)
-            if enum:
-                ret.enum = ret["enum"] = list(enum)
-        # instead of returning uninhabited types, return bot
-        if is_bot(ret):
-            return JSONbot()
-        else:
-            return ret
+        return JSONanyOfFactory({"anyOf": [self, s]})
 
-    @staticmethod
-    def join_enum(s1, s2):
-        if s1.type == s2.type:
-            try:
-                return sorted(set(s1.enum) | set(s2.enum))
-            except:
-                return s1.enum + s2.enum
+    def _merge(self, s):
+        ''' A single schema of the same kind for the union of both, or None if
+            there is none, or if it is not worth finding out. '''
+        return None
 
     def isSubtype(self, s):
         #
         # if self == s or is_bot(self) or is_top(s):
-        if is_bot(self) or is_top(s):
+        if is_bot(self) or is_top(s) or self == s:
             return True
         #
         if is_bot(s):
@@ -164,6 +137,41 @@ class JSONschema(dict, metaclass=UninhabitedMeta):
                 and all(t.isSubtype(s) for t in get_default_types_except())
         #
         return self.subtype_enum(s) and self._isSubtype(s)
+
+    def isSubtype_of_union(self, alternatives):
+        ''' Whether the alternatives cover this schema together. '''
+        budget = itertools.count()
+
+        def is_covered(rest, alternatives):
+            if next(budget) > MAX_CASES:
+                return False
+            if any(rest._isSubtype(i) for i in alternatives):
+                return True
+            try:
+                return is_covered_by_cases(rest, alternatives)
+            except _UnsupportedCase:
+                return False
+
+        def is_covered_by_cases(rest, alternatives):
+            alternatives = [i for i in alternatives if not is_bot(rest.meet(i))]
+            if len(alternatives) < 2:
+                return False
+            # Consider what remains without one of the alternatives.
+            for index, i in enumerate(alternatives):
+                try:
+                    complement = negate(i)
+                except _UnsupportedCase:
+                    continue
+                others = alternatives[:index] + alternatives[index + 1:]
+                cases = [rest.meet(j) for j in complement.anyOf
+                         if j.type == rest.type]
+                return all(is_bot(case) or all(
+                    is_covered(j, others) for j in alternatives_of(case))
+                    for case in cases)
+            return False
+
+        return is_covered(
+            self, [i for i in alternatives if i.type == self.type])
 
     def subtype_enum(self, s):
         if self.hasEnum():
@@ -206,9 +214,6 @@ class JSONtop(JSONschema):
     def _meet(self, s):
         return s
 
-    def _join(self, s):
-        return self
-
     def _isSubtype(self, s):
 
         def _isTopSubtype(s1, s2):
@@ -245,9 +250,6 @@ class JSONbot(JSONschema):
 
     def _meet(self, s):
         return self
-
-    def _join(self, s):
-        return s
 
     def _isSubtype(self, s):
 
@@ -297,14 +299,6 @@ class JSONTypeString(JSONschema):
     def updateInternalState(self):
         self.interval = I.closed(self.minLength, self.maxLength)
 
-    def pattern_with_length(self):
-        ''' A regex for both the pattern and the length restrictions. '''
-        longest = None if self.maxLength == I.inf else self.maxLength
-        if self.minLength == 0 and longest is None:
-            return self.pattern
-        return regex.meet(
-            regex.length_range(self.minLength, longest), self.pattern)
-
     def _meet(self, s):
 
         def _meetString(s1, s2):
@@ -327,51 +321,77 @@ class JSONTypeString(JSONschema):
 
         return super().meet_handle_rhs(s, _meetString)
 
-    def _join(self, s):
+    def _merge(self, s):
+        if s.type != "string":
+            return None
+        if self.pattern is None and s.pattern is None:
+            if self.minLength - 1 > s.maxLength \
+                    or s.minLength - 1 > self.maxLength:
+                return None
+            ret = {}
+            mn = min(self.minLength, s.minLength)
+            if mn > 0:
+                ret["minLength"] = mn
+            mx = max(self.maxLength, s.maxLength)
+            if utils.is_num(mx):
+                ret["maxLength"] = mx
+            return JSONTypeString(ret)
 
-        def _joinString(s1, s2):
-            if s2.type == "string":
-                if s1.pattern is None and s2.pattern is None \
-                        and s1.minLength - 1 <= s2.maxLength \
-                        and s2.minLength - 1 <= s1.maxLength:
-                    ret = {}
-                    mn = min(s1.minLength, s2.minLength)
-                    if mn > 0:
-                        ret["minLength"] = mn
-                    mx = max(s1.maxLength, s2.maxLength)
-                    if utils.is_num(mx):
-                        ret["maxLength"] = mx
-                    return JSONTypeString(ret)
-
-                pattern = regex.join(s1.pattern_with_length(),
-                                     s2.pattern_with_length())
-                if pattern is None:
-                    return JSONTypeString({})
-                if regex.is_empty(pattern):
-                    return JSONbot()
-                return JSONTypeString(
-                    {"pattern": regex.to_json_pattern(pattern)})
-            else:
-                return JSONanyOf({"anyOf": [s1, s2]})
-
-        return _joinString(self, s)
+        everything = I.closed(0, I.inf)
+        if any(i.interval != everything
+               or isinstance(i.pattern, regex.OpaqueRegex) for i in (self, s)):
+            return None
+        pattern = regex.join(self.pattern, s.pattern)
+        ret = {}
+        if pattern is not None:
+            ret["pattern"] = regex.to_json_pattern(pattern)
+        if self.hasEnum() and s.hasEnum():
+            ret["enum"] = sorted({*self.enum, *s.enum})
+        return JSONTypeString(ret)
 
     def _isSubtype(self, s):
+        if self.hasEnum():
+            # Already checked by isSubtype.
+            return s.type in ("string", "anyOf")
 
-        def _isStringSubtype(s1, s2):
-            if s2.type != "string":
-                return False
-            if s1.hasEnum():
-                return s1.subtype_enum(s2)
-            if s1.interval in s2.interval \
-                    and (s2.pattern is None or s1.pattern == s2.pattern):
-                return True
-            if s1.pattern is None and s2.pattern is None:
-                return False
-            return regex.is_subset(s1.pattern_with_length(),
-                                   s2.pattern_with_length())
+        # Several alternatives can cover the strings together.
+        others = [i for i in (s.anyOf if s.type == "anyOf" else [s])
+                  if i.type == "string"]
+        if any(self.interval in i.interval
+               and (i.pattern is None or i.pattern == self.pattern)
+               for i in others):
+            return True
+        if not others:
+            return False
 
-        return super().isSubtype_handle_rhs(s, _isStringSubtype)
+        translated = [i for i in others
+                      if not isinstance(i.pattern, regex.OpaqueRegex)]
+        if self._is_covered_by(translated):
+            return True
+        if len(translated) < len(others):
+            raise UnsupportedRegex(next(
+                i.pattern.pattern for i in others if i not in translated))
+        return False
+
+    def _is_covered_by(self, others):
+        # Between any two adjacent bounds, only the patterns matter.
+        starts = {self.minLength}
+        for i in others:
+            starts.update([i.minLength, i.maxLength + 1]
+                          if i.maxLength != I.inf else [i.minLength])
+        starts = sorted(i for i in starts if i in self.interval)
+        for start, following in itertools.zip_longest(starts, starts[1:]):
+            end = self.maxLength if following is None else following - 1
+            active = [i for i in others if start in i.interval]
+            if any(i.pattern is None for i in active):
+                continue
+            uncovered = regex.to_automaton(self.pattern)
+            for i in active:
+                uncovered = uncovered.difference(regex.to_automaton(i.pattern))
+            if regex.accepts_length(
+                    uncovered, start, None if end == I.inf else end):
+                return False
+        return True
 
     @staticmethod
     def neg(s):
@@ -416,8 +436,12 @@ class JSONTypeNumeric(JSONschema):
         excluded = [to_fraction(i["multipleOf"])
                     for i in excluded.get("anyOf", [excluded]) if i]
 
+        factor = to_fraction(self.get("multipleOf"))
+        if factor == I.inf:  # only 0 is a multiple
+            interval, factor = interval & I.singleton(0), None
+
         self.numbers = NumberSet(
-            interval, to_fraction(self.get("multipleOf")), excluded
+            interval, factor, excluded
         ).meet(NumberSet(I.open(-I.inf, I.inf), self.base_factor))
         self.uninhabited = self.numbers.is_empty()
 
@@ -457,7 +481,7 @@ class JSONTypeNumeric(JSONschema):
         def _meetNumeric(s1, s2):
             if s2.type not in definitions.Jnumeric:
                 return JSONbot()
-            # Only NaN is still represented by an enum.
+            # Only NaN and infinity are still represented by an enum.
             for i, j in [(s1, s2), (s2, s1)]:
                 if i.hasEnum():
                     return i if i.subtype_enum(j) else JSONbot()
@@ -465,20 +489,25 @@ class JSONTypeNumeric(JSONschema):
 
         return super().meet_handle_rhs(s, _meetNumeric)
 
-    def _join(self, s):
-        if s.type in definitions.Jnumeric \
-                and not self.hasEnum() and not s.hasEnum():
-            n1, n2 = self.numbers, s.numbers
-            if n1.is_subset([n2]):
-                return s
-            if n2.is_subset([n1]):
-                return self
-            if n1.factor == n2.factor and n1.excluded == n2.excluded:
-                joined = n1.interval | n2.interval
-                merged = NumberSet(joined.enclosure, n1.factor, n1.excluded)
-                if joined.atomic or merged.is_subset([n1, n2]):
-                    return JSONTypeNumeric.from_numbers(merged)
-        return JSONanyOf({"anyOf": [self, s]})
+    def _merge(self, s):
+        if s.type not in definitions.Jnumeric or self.hasEnum() or s.hasEnum():
+            return None
+        n1, n2 = self.numbers, s.numbers
+        if n1.interval in n2.interval and n1.is_subset([n2]):
+            return s
+        if n2.interval in n1.interval and n2.is_subset([n1]):
+            return self
+        if n1.factor == n2.factor and n1.excluded == n2.excluded:
+            joined = n1.interval | n2.interval
+            merged = NumberSet(joined.enclosure, n1.factor, n1.excluded)
+            if joined.atomic:
+                return JSONTypeNumeric.from_numbers(merged)
+            # There may be a gap without any multiple of the factor.
+            gap = joined.enclosure - joined
+            if n1.factor is not None and gap.upper - gap.lower <= n1.factor \
+                    and NumberSet(gap, n1.factor).is_empty():
+                return JSONTypeNumeric.from_numbers(merged)
+        return None
 
     def _isSubtype(self, s):
         if self.hasEnum():
@@ -554,6 +583,13 @@ class JSONTypeBoolean(JSONschema):
             if i.type == "boolean":
                 covered.update(i.values())
         return covered.issuperset(self.values())
+
+    def _merge(self, s):
+        if s.type != "boolean":
+            return None
+        values = {*self.values(), *s.values()}
+        return JSONTypeBoolean(
+            {"enum": sorted(values)} if len(values) == 1 else {})
 
     def values(self):
         return self.enum if self.hasEnum() else [True, False]
@@ -694,6 +730,8 @@ class JSONTypeArray(JSONschema):
     def _isSubtype(self, s):
 
         def _isArraySubtype(s1, s2):
+            if s2.type == "anyOf":
+                return s1.isSubtype_of_union(s2.anyOf)
             if s2.type != "array":
                 return False
             if s1.interval not in s2.interval:
@@ -707,7 +745,7 @@ class JSONTypeArray(JSONschema):
             return all(s1.item_at(i).isSubtype(s2.item_at(i))
                        for i in range(positions) if i < s1.maxItems)
 
-        return super().isSubtype_handle_rhs(s, _isArraySubtype)
+        return _isArraySubtype(self, s)
 
     @staticmethod
     def neg(s):
@@ -739,6 +777,42 @@ class JSONTypeObject(JSONschema):
         self.patternProperties = [
             (regex.from_json_pattern(k), to_checker(v))
             for k, v in self.get("patternProperties", {}).items()]
+        # What applies to the whole object if there is the given property.
+        self.dependencies = {
+            k: JSONTypeObject({"required": sorted(set(v))})
+            if utils.is_list(v) else to_checker(v)
+            for k, v in self.get("dependencies", {}).items()}
+
+    def without_dependencies(self):
+        if not self.dependencies:
+            return self
+        return JSONTypeObject(
+            {k: v for k, v in self.items() if k != "dependencies"})
+
+    def resolve_dependencies(self):
+        ''' Apply the dependencies of all required properties. The remaining
+            ones are only about optional properties. '''
+        applicable = [k for k in self.dependencies if k in self.required]
+        if not applicable:
+            return self
+        ret = dict(self)
+        ret["dependencies"] = {k: v for k, v in self["dependencies"].items()
+                               if k not in applicable}
+        if not ret["dependencies"]:
+            del ret["dependencies"]
+        ret = JSONTypeObject(ret)
+        for k in applicable:
+            ret = ret.meet(self.dependencies[k])
+        # There may be more required properties now.
+        return JSONanyOfFactory({"anyOf": [
+            i.resolve_dependencies() for i in alternatives_of(ret)
+            if i.type == "object"]})
+
+    def with_property(self, key):
+        return self.meet(JSONTypeObject({"required": [key]}))
+
+    def without_property(self, key):
+        return self.meet(JSONTypeObject({"properties": {key: JSONbot()}}))
 
     def schemas_for_key(self, key):
         ''' All the schemas that the value of a property has to adhere to. '''
@@ -798,25 +872,36 @@ class JSONTypeObject(JSONschema):
                     patterns[k] = patterns[k].meet(v) if k in patterns else v
 
             additional = s1.additionalProperties.meet(s2.additionalProperties)
-            if set(s1.get("patternProperties", {})) \
-                    != set(s2.get("patternProperties", {})):
+            if any(not is_top(i.additionalProperties)
+                   and not set(i.get("patternProperties", {})).issuperset(
+                       j.get("patternProperties", {}))
+                   for i, j in [(s1, s2), (s2, s1)]):
                 # A key matching a pattern of only one side is an additional
-                # property of the other one.
-                if not is_top(s1.additionalProperties) \
-                        or not is_top(s2.additionalProperties):
-                    patterns = {}
-                    for keys, keys1, keys2 in _partition_keys(s1, s2):
-                        if keys1 or keys2:
-                            pattern = regex.to_json_pattern(
-                                regex.from_automaton(keys))
-                            patterns[pattern] = \
-                                s1.schema_for_patterns(keys1).meet(
-                                    s2.schema_for_patterns(keys2))
+                # property of the other one, which restricts it.
+                patterns = {}
+                for keys, keys1, keys2 in _partition_keys(s1, s2):
+                    if not keys1 and not keys2:
+                        continue
+                    for k in filter(keys.accepts, properties):
+                        keys = keys.difference(
+                            regex.to_automaton(regex.literal(k)))
+                    if keys.empty():
+                        continue
+                    pattern = regex.to_json_pattern(regex.from_automaton(keys))
+                    patterns[pattern] = s1.schema_for_patterns(keys1).meet(
+                        s2.schema_for_patterns(keys2))
 
             if properties:
                 ret["properties"] = properties
             if patterns:
                 ret["patternProperties"] = patterns
+            dependencies = dict(s1.dependencies)
+            for k, v in s2.dependencies.items():
+                dependencies[k] = dependencies[k].meet(v) \
+                    if k in dependencies else v
+            if dependencies:
+                ret["dependencies"] = dependencies
+
             if is_bot(additional):
                 ret["additionalProperties"] = False
             elif not is_top(additional):
@@ -838,8 +923,12 @@ class JSONTypeObject(JSONschema):
         def _isObjectSubtype(s1, s2):
             ''' Each key that can occur on the lhs must have a schema that is a
                 subtype of all the schemas for this key on the rhs. '''
+            if s2.type == "anyOf":
+                return s1.isSubtype_of_union(s2.anyOf)
             if s2.type != "object":
                 return False
+            if s1.dependencies or s2.dependencies:
+                return s1._isSubtype_with_dependencies(s2)
             if not s1.required.issuperset(s2.required):
                 print_db("object__required")
                 return False
@@ -864,14 +953,49 @@ class JSONTypeObject(JSONschema):
                        for k in {*s1.properties, *s2.properties}):
                 print_db("object__properties")
                 return False
-            for _, keys1, keys2 in _partition_keys(s1, s2):
+
+            # Avoid comparing patterns if possible.
+            schemas1, schemas2 = (
+                [i.additionalProperties, *(v for _, v in i.patternProperties)]
+                for i in (s1, s2))
+            if all(is_key_subtype(i, schemas2) for i in schemas1):
+                return True
+            for keys, keys1, keys2 in _partition_keys(s1, s2):
                 if not s1.schema_for_patterns(keys1).isSubtype(
-                        s2.schema_for_patterns(keys2)):
+                        s2.schema_for_patterns(keys2)) \
+                        and not regex.accepts_only(
+                            keys, [*s1.properties, *s2.properties]):
                     print_db("object__other_properties")
                     return False
             return True
 
-        return super().isSubtype_handle_rhs(s, _isObjectSubtype)
+        return _isObjectSubtype(self, s)
+
+    def _isSubtype_with_dependencies(self, s):
+        lhs = self.resolve_dependencies()
+        if lhs is not self:
+            return lhs.isSubtype(s)
+
+        # Whenever the rhs has a dependency, the lhs has to comply with it.
+        for k, v in s.dependencies.items():
+            if k in self.dependencies and self.dependencies[k].isSubtype(v):
+                continue
+            if not all(i.isSubtype(v)
+                       for i in alternatives_of(self.with_property(k))):
+                return False
+
+        # All dependencies of the lhs are about optional properties. Usually,
+        # they do not matter. Otherwise, distinguish whether there is one.
+        rhs = s.without_dependencies()
+        if self.without_dependencies().isSubtype(rhs):
+            return True
+        if not self.dependencies or len(self.dependencies) > MAX_DEPENDENCIES:
+            return False
+        key = next(iter(self.dependencies))
+        rest = JSONTypeObject({**self, "dependencies": {
+            k: v for k, v in self.dependencies.items() if k != key}})
+        return rest.without_property(key).isSubtype(rhs) \
+            and self.with_property(key).isSubtype(rhs)
 
     @staticmethod
     def neg(s):
@@ -892,23 +1016,19 @@ class JSONTypeObject(JSONschema):
             if not is_top(v):
                 negated.append(JSONTypeObject(
                     {"properties": {k: negate(v)}, "required": [k]}))
+        for k, v in s.dependencies.items():
+            negated.append(
+                JSONTypeObject({"required": [k]}).meet(negate(v)))
         return JSONanyOfFactory({"anyOf": negated})
 
 
 def _partition_keys(s1, s2):
-    ''' Partition the keys that are not in properties of s1 or s2 by the
-        patterns they match. Yields an automaton for the keys together with
-        the indices of the matching patternProperties of s1 and s2. '''
+    ''' Partition all possible keys by the patterns they match. Yields an
+        automaton for the keys together with the indices of the matching
+        patternProperties of s1 and s2. This includes the keys in properties,
+        as excluding many of them in advance would be expensive. '''
 
-    if not s1.patternProperties and not s2.patternProperties:
-        return [(None, (), ())]
-
-    keys = regex.to_automaton(None)
-    names = {*s1.properties, *s2.properties}
-    if names:
-        keys = keys.difference(regex.to_automaton(
-            "|".join(map(regex.literal, sorted(names)))))
-    parts = [(keys, (), ())]
+    parts = [(regex.to_automaton(None), (), ())]
     for side, s in enumerate((s1, s2)):
         for i, (pattern, _) in enumerate(s.patternProperties):
             pattern = regex.to_automaton(pattern)
@@ -925,12 +1045,33 @@ def _partition_keys(s1, s2):
     return parts
 
 
-def JSONanyOfFactory(s):
-    ret = JSONbot()
-    for i in s.get("anyOf"):
-        ret = ret.join(i)
+def alternatives_of(s):
+    return s.anyOf if s.type == "anyOf" else [s]
 
-    return ret
+
+def JSONanyOfFactory(s):
+    ret = []
+    for new in itertools.chain.from_iterable(
+            map(alternatives_of, s.get("anyOf"))):
+        if is_top(new):
+            return JSONtop()
+        if is_bot(new):
+            continue
+        # Merge with previous alternatives. The result may be mergeable, too.
+        index = 0
+        while index < len(ret):
+            merged = new if ret[index] == new else ret[index]._merge(new)
+            if merged is None:
+                index += 1
+            else:
+                del ret[index]
+                new = merged
+                index = 0
+        ret.append(new)
+
+    if not ret:
+        return JSONbot()
+    return ret[0] if len(ret) == 1 else JSONanyOf({"anyOf": ret})
 
 
 class JSONanyOf(JSONschema):
@@ -963,31 +1104,23 @@ class JSONanyOf(JSONschema):
 
     @staticmethod
     def _meetAnyOf(s1, s2):
-        anyofs = []
+        def is_covered(s, others):
+            try:
+                return any(s.type == i.type and s.isSubtype(i) for i in others)
+            except _UnsupportedCase:
+                return False
+
+        # Avoid splitting up alternatives that are covered by a single one of
+        # the other side, as the number of alternatives would explode.
+        anyofs, remaining = [], []
+        for i in alternatives_of(s2):
+            (anyofs if is_covered(i, s1.anyOf) else remaining).append(i)
         for i in s1.anyOf:
-            tmp = i.meet(s2)
-            if not is_bot(tmp):
-                anyofs.append(tmp)
-
-        if len(anyofs) > 1:
-            return JSONanyOf({"anyOf": anyofs})
-        elif len(anyofs) == 1:
-            return anyofs.pop()
-        else:
-            return JSONbot()
-
-    def _join(self, s):
-        if s.type == "anyOf":
-            return JSONanyOfFactory({"anyOf": self.anyOf + s.anyOf})
-
-        # Operands may be shared, so do not modify them.
-        for index, i in enumerate(self.anyOf):
-            t = i.join(s)
-            if t.type != "anyOf":
-                # Successful join. The result may be joinable with others.
-                others = self.anyOf[:index] + self.anyOf[index + 1:]
-                return JSONanyOf({"anyOf": others}).join(t) if others else t
-        return JSONanyOf({"anyOf": self.anyOf + [s]})
+            if is_covered(i, remaining):
+                anyofs.append(i)
+            else:
+                anyofs.extend(i.meet(j) for j in remaining)
+        return JSONanyOfFactory({"anyOf": anyofs})
 
     def _isSubtype(self, s):
 

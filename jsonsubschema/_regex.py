@@ -24,9 +24,19 @@ _KEPT_ESCAPES = set("dDwWsStnrfv")
 _QUANTIFIER = re.compile(r"(?:[*+?]|\{\d+(?:,\d*)?\})")
 
 
-class OpaqueRegex(str):
+class OpaqueRegex:
     ''' A pattern we cannot translate, kept in its JSON Schema form. It can
-        be compared for equality, but not combined with other patterns. '''
+        be compared for equality, but not combined with other patterns. This
+        is not a str, since equal text means something else for greenery. '''
+
+    def __init__(self, pattern):
+        self.pattern = pattern
+
+    def __eq__(self, other):
+        return isinstance(other, OpaqueRegex) and self.pattern == other.pattern
+
+    def __hash__(self):
+        return hash((OpaqueRegex, self.pattern))
 
 
 def from_json_pattern(pattern):
@@ -42,7 +52,7 @@ def to_json_pattern(regex):
     ''' Translate a greenery regex to an equivalent JSON Schema pattern. '''
 
     if isinstance(regex, OpaqueRegex):
-        return str(regex)
+        return regex.pattern
     # Copy escapes and character classes verbatim; elsewhere, ^ and $ are
     # literals for greenery and hence need escaping.
     escaped = re.sub(r"\\.|\[(?:\\.|[^\]\\])*\]|[$^]",
@@ -52,21 +62,16 @@ def to_json_pattern(regex):
 
 
 @functools.lru_cache(maxsize=1024)
-def _to_automaton(regex):
-    try:
-        return greenery_parse(regex).to_fsm()
-    except Exception as e:  # greenery raises various undocumented types
-        raise UnsupportedRegex(regex) from e
-
-
 def to_automaton(regex):
     ''' Automata support &, |, difference(), and empty(). They are a lot
         cheaper to combine than regexes. '''
 
-    # Check here since the cache does not distinguish equal strings.
     if isinstance(regex, OpaqueRegex):
-        raise UnsupportedRegex(str(regex))
-    return _to_automaton(".*" if regex is None else regex)
+        raise UnsupportedRegex(regex.pattern)
+    try:
+        return greenery_parse(".*" if regex is None else regex).to_fsm()
+    except Exception as e:  # greenery raises various undocumented types
+        raise UnsupportedRegex(regex) from e
 
 
 def from_automaton(automaton):
@@ -74,7 +79,14 @@ def from_automaton(automaton):
 
 
 def matches(regex, string):
-    return regex is None or to_automaton(regex).accepts(string)
+    if regex is None:
+        return True
+    if isinstance(regex, OpaqueRegex):
+        try:
+            return re.search(regex.pattern, string) is not None
+        except re.error as e:
+            raise UnsupportedRegex(regex.pattern) from e
+    return to_automaton(regex).accepts(string)
 
 
 def is_empty(regex):
@@ -90,28 +102,51 @@ def meet(r1, r2):
 
 
 def join(r1, r2):
+    ''' Joins the text, as reducing the result would be expensive. '''
     if r1 is None or r2 is None:
         return None
-    if r1 == r2:
-        return r1
-    return from_automaton(to_automaton(r1) | to_automaton(r2))
+    return r1 if r1 == r2 else r1 + "|" + r2
 
 
 def complement(regex):
     return from_automaton(to_automaton(regex).everythingbut())
 
 
-def is_subset(r1, r2):
-    if r2 is None or r1 == r2:
-        return True
-    return to_automaton(r1).difference(to_automaton(r2)).empty()
+def accepts_only(automaton, strings):
+    ''' Whether the automaton accepts none but the given strings. '''
+    try:
+        automaton.cardinality()
+    except OverflowError:  # infinitely many
+        return False
+    accepted = sorted(filter(automaton.accepts, set(strings)))
+    if accepted:
+        automaton = automaton.difference(
+            to_automaton("|".join(map(literal, accepted))))
+    return automaton.empty()
 
 
-def length_range(shortest, longest):
-    ''' The regex for strings within the given lengths; longest may be None. '''
-    if longest is None:
-        return ".{%d,}" % shortest if shortest else None
-    return ".{%d,%d}" % (shortest, longest)
+def accepts_length(automaton, shortest, longest):
+    ''' Whether the automaton accepts any string within the given lengths;
+        longest may be None. Encoding the lengths in an automaton instead
+        would need a state for each of them. '''
+
+    def successors(states):
+        return frozenset(target for state in states
+                         for target in automaton.map.get(state, {}).values())
+
+    states = frozenset([automaton.initial])
+    for _ in range(shortest):
+        states = successors(states)
+    seen = set()
+    length = shortest
+    while states and states not in seen \
+            and (longest is None or length <= longest):
+        if not states.isdisjoint(automaton.finals):
+            return True
+        seen.add(states)
+        states = successors(states)
+        length += 1
+    return False
 
 
 def literal(string):
