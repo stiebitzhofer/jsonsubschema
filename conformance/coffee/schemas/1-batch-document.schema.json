@@ -1,0 +1,508 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "$id": "https://example.org/roastery/batch-document",
+  "title": "Coffee batch document",
+  "description": "Common root of all documents about a coffee batch. Buyer requirements and roast reports narrow it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "coffee"
+  ],
+  "properties": {
+    "requirementInfo": {
+      "$ref": "#/$defs/requirementInfo"
+    },
+    "reportInfo": {
+      "$ref": "#/$defs/reportInfo"
+    },
+    "parties": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roaster": {
+          "$ref": "#/$defs/party"
+        },
+        "buyer": {
+          "$ref": "#/$defs/party"
+        },
+        "author": {
+          "$ref": "#/$defs/party"
+        }
+      }
+    },
+    "trade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "number": {
+              "type": "string",
+              "examples": [
+                "O-1907"
+              ]
+            },
+            "date": {
+              "type": "string",
+              "format": "date",
+              "examples": [
+                "2031-02-03"
+              ]
+            }
+          }
+        },
+        "shipment": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "number": {
+              "type": "string",
+              "examples": [
+                "S-4410"
+              ]
+            },
+            "date": {
+              "type": "string",
+              "format": "date",
+              "examples": [
+                "2031-02-20"
+              ]
+            }
+          }
+        },
+        "orderedOn": {
+          "type": "string",
+          "format": "date",
+          "examples": [
+            "2031-02-03"
+          ]
+        },
+        "arrivedOn": {
+          "type": "string",
+          "format": "date",
+          "examples": [
+            "2031-02-22"
+          ]
+        }
+      }
+    },
+    "coffee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "species",
+        "label"
+      ],
+      "properties": {
+        "species": {
+          "type": "string",
+          "const": "arabica"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "otherLabels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/label"
+          }
+        },
+        "process": {
+          "type": "string"
+        }
+      }
+    },
+    "roast": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": {
+          "type": "string",
+          "examples": [
+            "filter"
+          ]
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "charge": {
+              "$ref": "#/$defs/quantity"
+            },
+            "duration": {
+              "$ref": "#/$defs/quantity"
+            },
+            "airflow": {
+              "$ref": "#/$defs/quantity"
+            }
+          }
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dropTemperature": {
+          "$ref": "#/$defs/quantity"
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "measured"
+        ],
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string",
+            "examples": [
+              "points"
+            ]
+          },
+          "measured": {
+            "$ref": "#/$defs/reading"
+          },
+          "lowest": {
+            "$ref": "#/$defs/reading"
+          },
+          "highest": {
+            "$ref": "#/$defs/reading"
+          }
+        }
+      }
+    },
+    "compounds": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/compound"
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issuer",
+          "code"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "examples": [
+              "Harbour Lane"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "examples": [
+              "HL-F1"
+            ]
+          },
+          "edition": {
+            "type": "string",
+            "examples": [
+              "second"
+            ]
+          },
+          "issuedOn": {
+            "type": "string",
+            "format": "date",
+            "examples": [
+              "2030-09-15"
+            ]
+          },
+          "schema": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "requirementInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "examples": [
+            "Harbour Lane"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "examples": [
+            "HL-F1"
+          ]
+        },
+        "edition": {
+          "type": "string",
+          "examples": [
+            "second"
+          ]
+        },
+        "issuedOn": {
+          "type": "string",
+          "format": "date",
+          "examples": [
+            "2030-09-15"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "examples": [
+            "1.3"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "planned",
+            "active",
+            "withdrawn",
+            "replaced"
+          ]
+        }
+      }
+    },
+    "reportInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "type": "string",
+          "examples": [
+            "R-0042"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "typical",
+            "measured",
+            "witnessed"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "examples": [
+            "2031-02-19"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "examples": [
+            "1.3"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "planned",
+            "issued",
+            "withdrawn",
+            "replaced"
+          ]
+        }
+      }
+    },
+    "party": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "examples": [
+            "Pebble Roasters"
+          ]
+        },
+        "address": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "town": {
+              "type": "string",
+              "examples": [
+                "Lindenbrook"
+              ]
+            },
+            "region": {
+              "type": "string"
+            },
+            "postcode": {
+              "type": "string",
+              "examples": [
+                "4711"
+              ]
+            },
+            "country": {
+              "type": "string",
+              "examples": [
+                "Freedonia"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "label": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "code"
+      ],
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "examples": [
+            "cultivar"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "examples": [
+            "bourbon"
+          ]
+        }
+      }
+    },
+    "reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "number"
+        },
+        "value": {
+          "type": "number",
+          "examples": [
+            11.5
+          ]
+        },
+        "digits": {
+          "type": "integer",
+          "minimum": 0,
+          "examples": [
+            1
+          ]
+        }
+      }
+    },
+    "compound": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "unit": {
+          "type": "string",
+          "examples": [
+            "g/kg"
+          ]
+        },
+        "measured": {
+          "$ref": "#/$defs/reading"
+        },
+        "lowest": {
+          "$ref": "#/$defs/reading"
+        },
+        "highest": {
+          "$ref": "#/$defs/reading"
+        }
+      }
+    },
+    "quantity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "unit": {
+          "type": "string",
+          "examples": [
+            "kg"
+          ]
+        },
+        "measured": {
+          "$ref": "#/$defs/reading"
+        },
+        "lowest": {
+          "$ref": "#/$defs/reading"
+        },
+        "highest": {
+          "$ref": "#/$defs/reading"
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "style": {
+                "type": "string",
+                "examples": [
+                  "filter"
+                ]
+              },
+              "charge": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "unit": {
+                    "type": "string",
+                    "examples": [
+                      "kg"
+                    ]
+                  },
+                  "lowest": {
+                    "$ref": "#/$defs/reading"
+                  },
+                  "highest": {
+                    "$ref": "#/$defs/reading"
+                  }
+                }
+              },
+              "lowest": {
+                "$ref": "#/$defs/reading"
+              },
+              "highest": {
+                "$ref": "#/$defs/reading"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

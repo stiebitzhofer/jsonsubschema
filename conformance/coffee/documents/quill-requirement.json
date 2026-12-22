@@ -1,0 +1,138 @@
+{
+  "requirementInfo": {
+    "issuer": "Quill & Fern",
+    "code": "QF-88",
+    "edition": "winter",
+    "issuedOn": "2030-12-01",
+    "title": "House coffee",
+    "version": "3.1",
+    "state": "active"
+  },
+  "coffee": {
+    "species": "arabica",
+    "label": {
+      "scheme": "cultivar",
+      "code": "bourbon"
+    },
+    "otherLabels": [
+      {
+        "scheme": "Quill & Fern",
+        "code": "QF-88"
+      }
+    ],
+    "process": "washed"
+  },
+  "roast": {
+    "style": "filter",
+    "settings": {
+      "charge": {
+        "unit": "kg",
+        "lowest": {
+          "kind": "number",
+          "value": 12,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 36,
+          "digits": 1
+        }
+      },
+      "duration": {
+        "unit": "min",
+        "lowest": {
+          "kind": "number",
+          "value": 9,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 12.5,
+          "digits": 1
+        }
+      },
+      "airflow": {
+        "unit": "%",
+        "lowest": {
+          "kind": "number",
+          "value": 40,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 75,
+          "digits": 1
+        }
+      }
+    }
+  },
+  "compounds": {
+    "caffeine": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 9.4,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 13.2,
+        "digits": 1
+      }
+    },
+    "sucrose": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 0.7,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 2.6,
+        "digits": 1
+      }
+    },
+    "moisture": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 8.5,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 22.5,
+        "digits": 1
+      }
+    },
+    "acrylamide": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 0,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 0.35,
+        "digits": 1
+      }
+    }
+  },
+  "profile": {
+    "dropTemperature": {
+      "unit": "°C",
+      "lowest": {
+        "kind": "number",
+        "value": 204,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 216,
+        "digits": 1
+      }
+    }
+  }
+}

@@ -39,9 +39,22 @@ class OpaqueRegex:
         return hash((OpaqueRegex, self.pattern))
 
 
+# Parsing generated regexes can take seconds, so remember what they stand for.
+_known_automata = {}
+_known_patterns = {}
+
+
+def _remember(cache, key, value):
+    if len(cache) >= 4096:
+        cache.clear()
+    cache[key] = value
+
+
 def from_json_pattern(pattern):
     ''' Translate a JSON Schema pattern to a greenery regex. '''
 
+    if pattern in _known_patterns:
+        return _known_patterns[pattern]
     try:
         return _translate(pattern)
     except UnsupportedRegex:
@@ -58,14 +71,21 @@ def to_json_pattern(regex):
     escaped = re.sub(r"\\.|\[(?:\\.|[^\]\\])*\]|[$^]",
                      lambda m: "\\" + m[0] if m[0] in "^$" else m[0], regex,
                      flags=re.DOTALL)
-    return "^(?:" + escaped + ")$"
+    pattern = "^(?:" + escaped + ")$"
+    _remember(_known_patterns, pattern, regex)
+    return pattern
 
 
-@functools.lru_cache(maxsize=1024)
 def to_automaton(regex):
     ''' Automata support &, |, difference(), and empty(). They are a lot
         cheaper to combine than regexes. '''
 
+    known = _known_automata.get(regex)
+    return _parse(regex) if known is None else known
+
+
+@functools.lru_cache(maxsize=1024)
+def _parse(regex):
     if isinstance(regex, OpaqueRegex):
         raise UnsupportedRegex(regex.pattern)
     try:
@@ -75,7 +95,9 @@ def to_automaton(regex):
 
 
 def from_automaton(automaton):
-    return str(from_fsm(automaton).reduce())
+    regex = str(from_fsm(automaton).reduce())
+    _remember(_known_automata, regex, automaton)
+    return regex
 
 
 def matches(regex, string):
@@ -108,6 +130,7 @@ def join(r1, r2):
     return r1 if r1 == r2 else r1 + "|" + r2
 
 
+@functools.lru_cache(maxsize=1024)
 def complement(regex):
     return from_automaton(to_automaton(regex).everythingbut())
 
@@ -329,3 +352,8 @@ def _has_anchor(alternatives):
     return any(isinstance(item, str)
                or isinstance(item, tuple) and _has_anchor(item[0])
                for items in alternatives for item in items)
+
+
+def literals(strings):
+    ''' The JSON pattern that matches exactly the given strings. '''
+    return "|".join(f"^{re.escape(i)}$" for i in strings)

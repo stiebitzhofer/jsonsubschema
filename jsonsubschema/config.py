@@ -11,6 +11,7 @@ this = sys.modules[__name__]
 this.VALIDATOR = jsonschema.Draft4Validator     # Which schema validator draft to use
 this.PRINT_DB = False                           # Print debugging info?
 this.WARN_UNINHABITED = False                   # Enable uninhabited types warning?
+this.IGNORE_FORMAT = False                      # Treat format as an annotation?
 
 
 # API to set which schema validator draft to use
@@ -36,3 +37,8 @@ def set_warn_uninhabited(b=False):
         this.WARN_UNINHABITED = True
     else:
         this.WARN_UNINHABITED = False
+
+
+# API to treat format as an annotation, as validators do by default?
+def set_ignore_format(b=False):
+    this.IGNORE_FORMAT = bool(b)

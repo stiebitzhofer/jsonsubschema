@@ -1,0 +1,177 @@
+{
+  "requirementInfo": {
+    "issuer": "Juniper Cafés",
+    "code": "JC/20",
+    "edition": "r7",
+    "issuedOn": "2029-11-02",
+    "title": "House coffee",
+    "version": "7.0",
+    "state": "active"
+  },
+  "coffee": {
+    "species": "arabica",
+    "label": {
+      "scheme": "cultivar",
+      "code": "bourbon"
+    },
+    "otherLabels": [
+      {
+        "scheme": "Juniper Cafés",
+        "code": "JC/20"
+      }
+    ],
+    "process": "washed"
+  },
+  "roast": {
+    "style": "filter",
+    "settings": {
+      "charge": {
+        "unit": "kg",
+        "lowest": {
+          "kind": "number",
+          "value": 3,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 55,
+          "digits": 1
+        }
+      },
+      "duration": {
+        "unit": "min",
+        "lowest": {
+          "kind": "number",
+          "value": 7,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 15,
+          "digits": 1
+        }
+      },
+      "airflow": {
+        "unit": "%",
+        "lowest": {
+          "kind": "number",
+          "value": 25,
+          "digits": 1
+        },
+        "highest": {
+          "kind": "number",
+          "value": 80,
+          "digits": 1
+        }
+      }
+    }
+  },
+  "compounds": {
+    "caffeine": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 9.4,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 13.2,
+        "digits": 1
+      }
+    },
+    "sucrose": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 0.7,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 2.6,
+        "digits": 1
+      }
+    },
+    "moisture": {
+      "unit": "g/kg",
+      "lowest": {
+        "kind": "number",
+        "value": 8.5,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 22.5,
+        "digits": 1
+      }
+    }
+  },
+  "profile": {
+    "dropTemperature": {
+      "unit": "°C",
+      "lowest": {
+        "kind": "number",
+        "value": 196,
+        "digits": 1
+      },
+      "highest": {
+        "kind": "number",
+        "value": 221,
+        "digits": 1
+      },
+      "ranges": [
+        {
+          "charge": {
+            "unit": "kg",
+            "lowest": {
+              "kind": "number",
+              "value": 3,
+              "digits": 1
+            },
+            "highest": {
+              "kind": "number",
+              "value": 17.5,
+              "digits": 1
+            }
+          },
+          "lowest": {
+            "kind": "number",
+            "value": 209,
+            "digits": 1
+          },
+          "highest": {
+            "kind": "number",
+            "value": 221,
+            "digits": 1
+          }
+        },
+        {
+          "charge": {
+            "unit": "kg",
+            "lowest": {
+              "kind": "number",
+              "value": 17.5,
+              "digits": 1
+            },
+            "highest": {
+              "kind": "number",
+              "value": 55,
+              "digits": 1
+            }
+          },
+          "lowest": {
+            "kind": "number",
+            "value": 196,
+            "digits": 1
+          },
+          "highest": {
+            "kind": "number",
+            "value": 213,
+            "digits": 1
+          }
+        }
+      ]
+    }
+  }
+}

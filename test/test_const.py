@@ -1,7 +1,6 @@
 import unittest
 
 from jsonsubschema import isSubschema
-from jsonsubschema.exceptions import UnsupportedEnumCanonicalization
 
 
 class TestConst(unittest.TestCase):
@@ -87,26 +86,26 @@ class TestConst(unittest.TestCase):
             assert isSubschema(s2, s1)
 
 
-class TestEnumNotSupported(unittest.TestCase):
+class TestCompositeConst(unittest.TestCase):
     def test_array(self) -> None:
         s1 = {"const": []}
         s2 = {"type": "array"}
 
         with self.subTest():
-            self.assertRaises(UnsupportedEnumCanonicalization, isSubschema, s1, s2)
+            self.assertTrue(isSubschema(s1, s2))
 
         with self.subTest():
-            self.assertRaises(UnsupportedEnumCanonicalization, isSubschema, s2, s1)
+            self.assertFalse(isSubschema(s2, s1))
 
     def test_object(self) -> None:
         s1 = {"const": {}}
         s2 = {"type": "object"}
 
         with self.subTest():
-            self.assertRaises(UnsupportedEnumCanonicalization, isSubschema, s1, s2)
+            self.assertTrue(isSubschema(s1, s2))
 
         with self.subTest():
-            self.assertRaises(UnsupportedEnumCanonicalization, isSubschema, s2, s1)
+            self.assertFalse(isSubschema(s2, s1))
 
 
 class TestConstNumbers(unittest.TestCase):

@@ -14,7 +14,7 @@ Jtypes = Jnumeric.union(["string", "boolean", "null", "array", "object"])
 JallTypes = Jnumeric.union(Jtypes)
 
 JtypesToKeywords = {
-    "string": ["minLength", "maxLength", "pattern"],
+    "string": ["minLength", "maxLength", "pattern", "format"],
     "number": ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
     "integer": ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
     "boolean": [],
@@ -29,7 +29,7 @@ Jconnectors = set(["anyOf", "allOf", "oneOf", "not"])
 
 Jcommonkw = Jconnectors.union(["enum", "type", "const"])
 
-JNonValidation = set(["$schema", "$id", "definitions", "title", "description", "format"])
+JNonValidation = set(["$schema", "$id", "definitions", "title", "description"])
 
 # Jkeywords = Jcommonkw.union(Jtypes, reduce(operator.add, JtypesToKeywords.values())).union(["$ref"])
 Jkeywords = Jcommonkw.union(Jtypes, JtypesRestrictionKeywords, ["$ref"])

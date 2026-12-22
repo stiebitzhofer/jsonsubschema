@@ -5,18 +5,19 @@ Created on June 24, 2019
 
 import copy
 import math
-import re
 
 import jsonsubschema._constants as definitions
+import jsonsubschema._formats as formats
+import jsonsubschema._regex as regex
 import jsonsubschema._utils as utils
 from jsonsubschema._checkers import (
     typeToConstructor,
     boolToConstructor,
     JSONtop,
     JSONbot,
-    negate
+    negate,
+    subtract
 )
-from jsonsubschema.exceptions import UnsupportedEnumCanonicalization
 
 _nan = float("nan")
 TOP = {}
@@ -164,9 +165,49 @@ def canonicalize_enum(d):
     if not valid_vals:
         return BOT
 
+    composites = [i for i in valid_vals if isinstance(i, (dict, list))]
+    if composites:
+        others = [i for i in valid_vals if not isinstance(i, (dict, list))]
+        anyofs = [literal(i) for i in composites]
+        # The validator does not check formats within the values.
+        rest = {k: v for k, v in d.items() if k not in ("enum", "type")
+                and k in definitions.Jkeywords}
+        if rest:
+            anyofs = [{"allOf": [i, rest]} for i in anyofs]
+        if others:
+            anyofs.append({**d, "enum": others})
+        return canonicalize_dict({"anyOf": anyofs})
+
+    ret = {}
+    if "format" in d:
+        results = [formats.has_format(i, d["format"])
+                   if utils.is_str(i) else True for i in valid_vals]
+        valid_vals = [i for i, j in zip(valid_vals, results) if j is not False]
+        if not valid_vals:
+            return BOT
+        if None in results:
+            ret["format"] = d["format"]
+
     # All other keywords have been taken into account by now.
     types = sorted(set(map(utils.get_json_type, valid_vals)))
-    return canonicalize_list_of_types({"type": types, "enum": valid_vals})
+    return canonicalize_list_of_types(
+        {"type": types, "enum": valid_vals, **ret})
+
+
+def literal(value):
+    ''' A schema that only accepts the given value. '''
+    if isinstance(value, list):
+        ret = {"type": "array", "minItems": len(value), "maxItems": len(value)}
+        if value:
+            ret["items"] = [literal(i) for i in value]
+        return ret
+    if isinstance(value, dict):
+        ret = {"type": "object", "additionalProperties": False,
+               "properties": {k: literal(v) for k, v in value.items()}}
+        if value:
+            ret["required"] = sorted(value)
+        return ret
+    return {"enum": [value]}
 
 
 def canonicalize_const(d):
@@ -195,14 +236,15 @@ def canonicalize_connectors(d):
         elif c == "oneOf":
             if len(d[c]) == 1:
                 return canonicalize_dict(d[c].pop())
+            alternatives = [simplify_schema_and_embed_checkers(
+                canonicalize_dict(i)) for i in d[c]]
             anyofs = []
-            for i in range(len(d[c])):
-                one = [d[c][i]]
-                nots = [{"not": j} for j in d[c][:i]] + [{"not": j}
-                                                         for j in d[c][i+1:]]
-                allofs = one + nots
-                anyofs.append({"allOf": allofs})
-            return canonicalize_connectors({"anyOf": anyofs})
+            for i, one in enumerate(alternatives):
+                for j, other in enumerate(alternatives):
+                    if i != j:
+                        one = subtract(one, other)
+                anyofs.append(one)
+            return boolToConstructor["anyOf"]({"anyOf": anyofs})
 
         # Here, the connector is either allOf or oneOf
         # So we better simplify them before proceeding more.
@@ -274,8 +316,9 @@ def rewrite_enum(d):
     ret = None
 
     if t == "string":
-        pattern = "|".join(map(lambda x: "^"+str(re.escape(x))+"$", enum))
-        ret = {"type": "string", "pattern": pattern}
+        ret = {"type": "string", "pattern": regex.literals(enum)}
+        if "format" in d:
+            ret["format"] = d["format"]
 
     if t == "integer":
         ret = {"anyOf": []}
@@ -312,10 +355,6 @@ def rewrite_enum(d):
         ret["enum"] = enum
         return ret
         # return canonicalize_dict(ret)
-
-    # Unsupported cases of rewriting enums
-    elif t == 'array' or t == 'object':
-        raise UnsupportedEnumCanonicalization(tau=t, schema=d)
 
 
 def simplify_schema_and_embed_checkers(s):

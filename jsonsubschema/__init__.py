@@ -17,4 +17,5 @@ isEquivalent = api.isEquivalent
 canonicalizeSchema = _canonicalization.canonicalize_schema
 
 set_debug = config.set_debug
+set_ignore_format = config.set_ignore_format
 set_warn_uninhabited = config.set_warn_uninhabited
