@@ -85,6 +85,22 @@ if __name__ == "__main__":
 ```
 
 
+### Reasons ###
+`explainSubschema(s1, s2)` lists the reasons why `s1` is not a subschema of `s2`. The list is empty if it is one.
+The CLI prints them if you pass `--explain`.
+```
+from jsonsubschema import explainSubschema
+
+s1 = {'type': 'object', 'properties': {'size': {'type': 'number', 'minimum': 0}}}
+s2 = {'type': 'object', 'properties': {'size': {'type': 'number', 'minimum': 5}}}
+explainSubschema(s1, s2)
+# [{'field': '/size', 'path': '/properties/size', 'basePath': '/properties/size/minimum', 'rule': 'minimum',
+#   'message': 'The lower limit must be at least as strict as minimum 5, but minimum is 0.'}]
+```
+`field` refers to the affected part of a document, `path` to the closest schema in `s1`, and `basePath` to the keyword in
+`s2` that is not satisfied. All of them are JSON pointers. For `anyOf` and `oneOf`, `causes` contains the reasons
+concerning the alternative that has the fewest ones.
+
 ### Supported schemas ###
 Schemas are validated and interpreted according to the draft that `$schema` declares, from Draft 4 to Draft 2019-09. Later drafts raise `UnsupportedDraft`.
 Without `$schema`, they have to be valid Draft 4 schemas, but newer keywords are respected as well.

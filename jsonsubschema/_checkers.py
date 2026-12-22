@@ -484,7 +484,20 @@ class JSONTypeString(JSONschema):
                        if i.required_formats <= required
                        and i.excluded_formats <= excluded]
 
+    def _has_simple_counterexample(self, others):
+        ''' Try some strings, as automata of long patterns are expensive. '''
+        for i in ("", "a", "0", " ", "-", "A b"):
+            i = i.ljust(min(self.minLength, 1000), i[-1:] or "a")
+            if len(i) in self.interval and regex.matches_json_pattern(
+                    self.get("pattern"), i) and not any(
+                    len(i) in j.interval and regex.matches_json_pattern(
+                        j.get("pattern"), i) for j in others):
+                return True
+        return False
+
     def _is_covered_by(self, others):
+        if self._has_simple_counterexample(others):
+            return False
         # Between any two adjacent bounds, only the patterns matter.
         starts = {self.minLength}
         for i in others:

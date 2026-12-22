@@ -136,13 +136,47 @@
       "lhs": "10-juniper-boundary-report.schema.json",
       "rhs": "6-juniper-report.schema.json",
       "isSubschema": false,
-      "reason": "at the boundary, both alternatives of oneOf are possible"
+      "reason": "at the boundary, both alternatives of oneOf are possible",
+      "reasons": [
+        {
+          "field": "",
+          "path": "",
+          "basePath": "/oneOf",
+          "rule": "oneOf"
+        }
+      ]
     },
     {
       "lhs": "6-juniper-report.schema.json",
       "rhs": "9-juniper-small-report.schema.json",
       "isSubschema": false,
-      "reason": "large charges are possible"
+      "reason": "large charges are possible",
+      "reasons": [
+        {
+          "field": "/roast/settings/charge/measured/value",
+          "path": "/properties/roast/properties/settings/properties/charge/properties/measured/properties/value",
+          "basePath": "/properties/roast/properties/settings/properties/charge/properties/measured/properties/value/minimum",
+          "rule": "minimum"
+        },
+        {
+          "field": "/roast/settings/charge/measured/value",
+          "path": "/properties/roast/properties/settings/properties/charge/properties/measured/properties/value",
+          "basePath": "/properties/roast/properties/settings/properties/charge/properties/measured/properties/value/exclusiveMaximum",
+          "rule": "exclusiveMaximum"
+        },
+        {
+          "field": "/profile/dropTemperature/measured/value",
+          "path": "/properties/profile/properties/dropTemperature/properties/measured/properties/value",
+          "basePath": "/properties/profile/properties/dropTemperature/properties/measured/properties/value/minimum",
+          "rule": "minimum"
+        },
+        {
+          "field": "/profile/dropTemperature/measured/value",
+          "path": "/properties/profile/properties/dropTemperature/properties/measured/properties/value",
+          "basePath": "/properties/profile/properties/dropTemperature/properties/measured/properties/value/maximum",
+          "rule": "maximum"
+        }
+      ]
     },
     {
       "lhs": "6-juniper-report.schema.json",
@@ -160,7 +194,15 @@
       "lhs": "10-juniper-boundary-report.schema.json",
       "rhs": "9-juniper-small-report.schema.json",
       "isSubschema": false,
-      "reason": "an exclusive bound"
+      "reason": "an exclusive bound",
+      "reasons": [
+        {
+          "field": "/roast/settings/charge/measured/value",
+          "path": "/properties/roast/properties/settings/properties/charge/properties/measured/properties/value",
+          "basePath": "/properties/roast/properties/settings/properties/charge/properties/measured/properties/value/exclusiveMaximum",
+          "rule": "exclusiveMaximum"
+        }
+      ]
     },
     {
       "lhs": "9-juniper-small-report.schema.json",
@@ -172,13 +214,29 @@
       "lhs": "12-juniper-undated-report.schema.json",
       "rhs": "1-batch-document.schema.json",
       "isSubschema": false,
-      "reason": "the root requires the format of the date"
+      "reason": "the root requires the format of the date",
+      "reasons": [
+        {
+          "field": "/reportInfo/date",
+          "path": "/$defs/parent/properties/reportInfo/properties/date",
+          "basePath": "/$defs/reportInfo/properties/date/format",
+          "rule": "format"
+        }
+      ]
     },
     {
       "lhs": "12-juniper-undated-report.schema.json",
       "rhs": "6-juniper-report.schema.json",
       "isSubschema": false,
-      "reason": "the report requires the format of the date"
+      "reason": "the report requires the format of the date",
+      "reasons": [
+        {
+          "field": "/reportInfo/date",
+          "path": "/$defs/parent/properties/reportInfo/properties/date",
+          "basePath": "/properties/reportInfo/properties/date/format",
+          "rule": "format"
+        }
+      ]
     },
     {
       "lhs": "9-juniper-small-report.schema.json",

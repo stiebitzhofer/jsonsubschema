@@ -8,6 +8,7 @@ from jsonsubschema._canonicalization import (
     simplify_schema_and_embed_checkers
 )
 from jsonsubschema._dialects import to_draft4
+from jsonsubschema._explain import Explainer
 from jsonsubschema.exceptions import UnsupportedRecursiveRef
 
 
@@ -51,3 +52,18 @@ def join(s1, s2):
 def isEquivalent(s1, s2):
     ''' Entry point for schema equivalence check operation. '''
     return isSubschema(s1, s2) and isSubschema(s2, s1)
+
+
+def explainSubschema(s1, s2):
+    ''' The reasons why s1 is not a subschema of s2, or an empty list if it is
+        one. Each of them is a dict with the following entries:
+
+        field: JSON pointer to the affected part of a document. An asterisk
+            stands for all items without a schema of their own.
+        path: JSON pointer to the closest schema in s1.
+        basePath: JSON pointer to the keyword in s2 that is not satisfied.
+        rule: that keyword.
+        message: a description.
+        causes: only for anyOf and oneOf, the reasons for the alternative with
+            the fewest ones. '''
+    return Explainer(s1, s2, prepare_operand(s1, 'LHS')).explain()

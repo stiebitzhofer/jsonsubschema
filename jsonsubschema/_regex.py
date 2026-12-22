@@ -111,10 +111,12 @@ def matches(regex, string):
     return to_automaton(regex).accepts(string)
 
 
+@functools.lru_cache(maxsize=4096)
 def is_empty(regex):
     return regex is not None and to_automaton(regex).empty()
 
 
+@functools.lru_cache(maxsize=4096)
 def meet(r1, r2):
     if r1 is None or r1 == r2:
         return r2
@@ -357,3 +359,7 @@ def _has_anchor(alternatives):
 def literals(strings):
     ''' The JSON pattern that matches exactly the given strings. '''
     return "|".join(f"^{re.escape(i)}$" for i in strings)
+
+
+def matches_json_pattern(pattern, string):
+    return pattern is None or re.search(pattern, string) is not None

@@ -27,6 +27,8 @@ They differ in the way they state that a permitted value depends on another one:
 `chain.json` lists the expected results:
 
 * `assertions`: whether every document that is valid according to `lhs` is valid according to `rhs`.
+  If not, `reasons` may list the keywords of `rhs` that are not satisfied. The affected part of the
+  document (`field`) and the keywords (`path` in `lhs`, `basePath` in `rhs`) are JSON pointers.
 * `documents`: whether a document is valid according to a schema. The invalid ones satisfy both
   alternatives of `oneOf`, none of `anyOf`, and all but one module of `allOf`, respectively.
 

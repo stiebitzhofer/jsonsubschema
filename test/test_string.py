@@ -285,8 +285,11 @@ class TestStringSets(unittest.TestCase):
         self.check(s, s, True)
         self.check(s, {"type": "string"}, True)
         self.check(s, {"type": "integer"}, False)
+        # The empty string is a counterexample.
+        self.check(s, {"type": "string", "pattern": "b"}, False)
         with self.assertRaises(UnsupportedRegex):
-            isSubschema(s, {"type": "string", "pattern": "b"})
+            isSubschema({"type": "string", "pattern": "^b(?!a)"},
+                        {"type": "string", "pattern": "^b"})
 
     def test_unsupported_pattern_in_union(self):
         s = {"anyOf": [{"type": "string", "pattern": "^(?!x-)"},
