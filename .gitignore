@@ -10,6 +10,7 @@ node_modules
 htmlcov
 build
 dist
+java/target
 *.egg-info
 *DCO*.pdf
 examples

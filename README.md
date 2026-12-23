@@ -118,6 +118,9 @@ Without `$schema`, they have to be valid Draft 4 schemas, but newer keywords are
 ### TypeScript ###
 There is also an implementation in TypeScript, see [typescript](typescript/README.md).
 
+### Java ###
+There is also an implementation in Java, see [java](java/README.md).
+
 ## License
 
 jsonsubschema is distributed under the terms of the Apache 2.0
